@@ -182,24 +182,56 @@ def main():
         match = re.match(r'id=\d+_(\d+)_', r.get('evento', ''))
         if match:
             last_edition[r['participant_id']] = max(last_edition[r['participant_id']], int(match.group(1)))
+    # Se busca por el nombre del catálogo y también por cada forma en que aparece en sus resultados:
+    # a veces el catálogo guarda una variante con error («Rodruiguez») y los resultados la correcta.
+    # Primero se empata con el nombre principal (catálogo) y, si no hay, con las variantes. Así un perfil
+    # que en el pasado juntó a dos personas («Jan» y «Joan Nava Gonzalez») se queda con su nombre principal.
+    by_id = {p['participant_id']: p for p in participants}
     index = defaultdict(list)
+    variant_index = defaultdict(list)
     for p in participants:
         index[(normalize(p.get('nombre_completo')), p.get('sexo'))].append(p)
-    by_id = {p['participant_id']: p for p in participants}
+    for r in results:
+        participant = by_id.get(r.get('participant_id'))
+        if not participant:
+            continue
+        key = (normalize(r.get('nombre_completo')), participant.get('sexo'))
+        if participant not in index.get(key, []) and participant not in variant_index[key]:
+            variant_index[key].append(participant)
     next_id = max(int(p['participant_id'].split('-')[1]) for p in participants) + 1
 
     used_ids = set()
     stats = Counter()
     new_records = []
-    for row in rows:
-        key = (normalize(row['nombre']), row['sexo'])
-        candidates = [p for p in index.get(key, []) if p['participant_id'] not in used_ids]
-        if candidates:
+    assigned = {}
+    assigned_by_name = {}
+    # Orden de empate: 1) nombre principal con historial, 2) variante con historial, 3) perfiles sin otras
+    # ediciones (creados al importar antes esta misma edición: conservan su número y sus enlaces compartidos).
+    has_history = lambda p: last_edition[p['participant_id']] > 0
+    passes = (
+        (index, has_history, 'existentes'),
+        (variant_index, has_history, 'existentes (por variante de nombre)'),
+        (index, lambda p: not has_history(p), 'ya importados antes en esta edición'),
+    )
+    for lookup, accepts, label in passes:
+        for position, row in enumerate(rows):
+            if position in assigned:
+                continue
+            key = (normalize(row['nombre']), row['sexo'])
+            candidates = [p for p in lookup.get(key, []) if p['participant_id'] not in used_ids and accepts(p)]
+            if not candidates:
+                continue
             candidates.sort(key=lambda p: last_edition[p['participant_id']], reverse=True)
-            participant = candidates[0]
-            stats['existentes'] += 1
+            assigned[position] = candidates[0]
+            used_ids.add(candidates[0]['participant_id'])
+            stats[label] += 1
             if len(candidates) > 1:
                 stats['homonimos (se eligió el más reciente)'] += 1
+
+    for position, row in enumerate(rows):
+        key = (normalize(row['nombre']), row['sexo'])
+        if position in assigned:
+            participant = assigned[position]
         else:
             participant = {
                 'participant_id': f'PAR-{next_id:05d}',
@@ -214,6 +246,7 @@ def main():
             index[key].append(participant)
             stats['nuevos'] += 1
         used_ids.add(participant['participant_id'])
+        assigned_by_name[key] = participant['participant_id']
 
         age = re.search(r'(\d+)\s*-\s*(\d+)', row['categoria'])
         if age:
@@ -259,13 +292,49 @@ def main():
 
     results.extend(new_records)
 
+    # El nombre del perfil es la forma que más se repite en sus resultados (corrige catálogos con errores
+    # de captura como «Rodruiguez» cuando casi todos sus resultados dicen «Rodriguez»).
+    name_counts = defaultdict(Counter)
+    for r in results:
+        name_counts[r['participant_id']][r['nombre_completo']] += 1
+    renamed = 0
+    for participant in participants:
+        counts = name_counts.get(participant['participant_id'])
+        if not counts:
+            continue
+        top, top_count = counts.most_common(1)[0]
+        if top != participant['nombre_completo'] and top_count > counts.get(participant['nombre_completo'], 0):
+            participant['nombre_completo'] = top
+            renamed += 1
+    for record in new_records:
+        record['nombre_completo'] = by_id[record['participant_id']]['nombre_completo']
+    if renamed:
+        print(f'Nombres de perfil corregidos a su forma más usada: {renamed}')
+
     # Participantes que se quedaron sin resultados (p. ej. creados por una importación anterior de esta
     # misma edición cuyo nombre cambió en la versión nueva del PDF).
     with_results = {r['participant_id'] for r in results}
     orphans = [p for p in participants if p['participant_id'] not in with_results]
+    redirects_path = DATASETS / 'redirects.json'
+    redirects = json.loads(redirects_path.read_text(encoding='utf-8')) if redirects_path.exists() else {}
     if orphans:
         participants = [p for p in participants if p['participant_id'] in with_results]
         print(f'Participantes sin resultados eliminados: {len(orphans)}')
+        # Los enlaces ya compartidos a esos perfiles llevan al perfil que ahora tiene su resultado.
+        for orphan in orphans:
+            target = assigned_by_name.get((normalize(orphan.get('nombre_completo')), orphan.get('sexo')))
+            if target and target != orphan['participant_id']:
+                redirects[orphan['participant_id']] = target
+    # Resolver cadenas (A→B→C) y quitar redirecciones hacia perfiles que ya no existen
+    for source in list(redirects):
+        target, seen = redirects[source], {source}
+        while target in redirects and target not in seen:
+            seen.add(target)
+            target = redirects[target]
+        if target in with_results and source not in with_results:
+            redirects[source] = target
+        else:
+            del redirects[source]
     if event:
         event['name'] = event_name
     else:
@@ -275,6 +344,7 @@ def main():
     results_path.write_text(dump(results), encoding='utf-8')
     participants_path.write_text(dump(participants), encoding='utf-8')
     events_path.write_text(dump(events), encoding='utf-8')
+    redirects_path.write_text(dump(dict(sorted(redirects.items()))), encoding='utf-8')
 
     # Nueva versión en index.html para que los navegadores no usen los datos viejos guardados
     index_path = ROOT / 'index.html'

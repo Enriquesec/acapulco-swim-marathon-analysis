@@ -71,7 +71,8 @@ const DATA_PATHS = {
     events: './assets/datasets/events.json',
     genders: './assets/datasets/genders.json',
     results: './assets/datasets/history_results.json',
-    participants: './assets/datasets/participants.json'
+    participants: './assets/datasets/participants.json',
+    redirects: './assets/datasets/redirects.json'
 };
 
 let editionCatalogPromise = null;
@@ -663,14 +664,18 @@ async function setupResultsPage() {
     renderLoading();
 
     try {
-        const [rawResults, participantsCatalog, statsRecords] = await Promise.all([
+        const [rawResults, participantsCatalog, statsRecords, redirects] = await Promise.all([
             loadEditionCatalog().then(() => fetchJson(DATA_PATHS.results)),
             fetchJson(DATA_PATHS.participants).catch(error => {
                 console.warn('No se pudo cargar participants.json:', error);
                 return [];
             }),
-            loadStatsRecords()
+            loadStatsRecords(),
+            // Perfiles que se unieron a otro al reimportar: sus enlaces llevan al perfil actual
+            fetchJson(DATA_PATHS.redirects).catch(() => ({}))
         ]);
+        const redirectMap = new Map(Object.entries(redirects || {})
+            .map(([from, to]) => [normalizeText(from), normalizeText(to)]));
 
         // Si la persona cambió de sección mientras se cargaban los datos, no hacemos nada.
         if (!document.body.contains(resultsContainer)) return;
@@ -1362,6 +1367,7 @@ async function setupResultsPage() {
         const findCompetitor = (param) => {
             const key = normalizeText(param);
             return competitorByKey.get(key)
+                || (redirectMap.has(key) ? competitorByKey.get(redirectMap.get(key)) : null)
                 || competitors.find(entry => entry.normalizedName === key)
                 || null;
         };
@@ -1374,6 +1380,10 @@ async function setupResultsPage() {
             const entry = findCompetitor(param);
             if (entry) {
                 if (!searchInput.value) searchInput.value = entry.name;
+                // Enlace viejo (perfil unido a otro): se cambia la dirección por la actual sin recargar
+                if (redirectMap.has(normalizeText(param)) && parseRoute().param) {
+                    history.replaceState(null, '', buildRouteHash('resultados', entry.key));
+                }
                 renderParticipantDetail(entry);
             } else {
                 closeParticipantDetail();
