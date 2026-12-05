@@ -176,6 +176,50 @@ footer {
     border-top: 1px solid #2d3748; /* bg-gray-800 */
 }
 
+/* Aviso de sitio no oficial: barra superior en todas las secciones y bloque en el pie */
+.unofficial-bar {
+    margin: 0;
+    padding: 0.45rem 1rem;
+    text-align: center;
+    font-size: 0.78rem;
+    line-height: 1.35;
+    color: #fde68a;
+    background: rgba(120, 53, 15, 0.35);
+    border-bottom: 1px solid rgba(253, 230, 138, 0.18);
+}
+
+.unofficial-bar a,
+.footer-disclaimer a {
+    color: inherit;
+    text-decoration: underline;
+}
+
+.footer-disclaimer {
+    max-width: 46rem;
+    margin: 0 auto 1.75rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid rgba(253, 230, 138, 0.25);
+    border-radius: 14px;
+    background: rgba(120, 53, 15, 0.18);
+    color: #e2e8f0;
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+
+.footer-disclaimer p + p {
+    margin-top: 0.5rem;
+    color: #a0aec0;
+}
+
+.footer-label {
+    margin-bottom: 0.35rem;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #718096;
+}
+
 .contact-info {
     margin-bottom: 1.5rem;
     color: #a0aec0; /* text-gray-500 */

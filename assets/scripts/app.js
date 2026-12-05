@@ -240,8 +240,9 @@ const eventGrowthAnnotationPlugin = {
             ctx.fillStyle = percent >= 0 ? '#34d399' : '#fbbf24';
             ctx.font = 'bold 12px sans-serif';
             ctx.textAlign = 'center';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(label, midX, midY - 6);
+            // La comparación parcial (p. ej. «en 1K») va debajo de la línea para no tapar el valor del punto.
+            ctx.textBaseline = scope ? 'top' : 'bottom';
+            ctx.fillText(label, midX, scope ? midY + 8 : midY - 6);
         }
 
         ctx.restore();
@@ -321,7 +322,7 @@ document.addEventListener('DOMContentLoaded', () => {
         currentRouteName = routeName;
         initializeEventListeners();
         setActiveLink(routeName);
-        document.title = `${ROUTE_TITLES[routeName] || 'Inicio'} · Maratón Internacional Acapulco`;
+        document.title = `${ROUTE_TITLES[routeName] || 'Inicio'} · Maratón Acapulco (no oficial)`;
         window.scrollTo({ top: 0, behavior: 'auto' });
     };
 
