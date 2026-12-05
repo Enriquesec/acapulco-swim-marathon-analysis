@@ -23,7 +23,17 @@ npm run build:css
 
 1. Añade la edición en `assets/datasets/events.json` (`edition`, `year`, `dates`, `name` con el formato `id=<granretto>_<edición>_...`).
    - `"status": "en_curso"` o `"proxima"` muestra el aviso en el panorama general.
-2. Agrega los registros a `history_results.json` con `evento` igual al `name` de la edición y el mismo `participant_id` para las personas que ya existen.
-3. Cuando la edición termine, quita `status` (o usa `"finalizado"`).
+2. Importa el PDF de resultados de GranRetto (uno por distancia; requiere `pdftotext` de poppler-utils):
+
+   ```bash
+   python3 tools/importar_resultados.py RESULTADOS_1K.pdf --edicion 67 --anio 2026 --simular   # solo revisa
+   python3 tools/importar_resultados.py RESULTADOS_1K.pdf --edicion 67 --anio 2026             # escribe
+   ```
+
+   Empata a cada persona con su `participant_id` por nombre (sin acentos) y rama, crea participantes
+   nuevos cuando no existen y reemplaza los registros previos de esa edición y distancia: puedes
+   volver a correrlo con los resultados oficiales y sustituye a los preliminares sin duplicar.
+   Si el `name` de la edición está vacío lo llena (`--evento-id` permite poner el id de GranRetto).
+3. Cuando la edición termine, quita `status` (o usa `"finalizado"`) y la nota de resultados preliminares.
 
 Para probar en local: `python3 -m http.server` y abre `http://localhost:8000`.

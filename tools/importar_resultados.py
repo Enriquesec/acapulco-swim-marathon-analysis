@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""
+Importa un PDF de resultados de GranRetto (1K o 5K) al dataset del sitio.
+
+Uso:
+    python3 tools/importar_resultados.py RESULTADOS_1K.pdf --edicion 67 --anio 2026
+    python3 tools/importar_resultados.py RESULTADOS_1K.pdf --edicion 67 --anio 2026 --simular
+
+Qué hace:
+  1. Extrae el texto del PDF con `pdftotext -layout` (paquete poppler-utils).
+  2. Lee cada fila: número, lugar general, lugar en rama, lugar en categoría, tiempo, nombre y equipo.
+  3. Completa los nombres de categoría que el PDF corta (p. ej. "9 - 10 AÑOS FE" -> "... FEMENIL").
+  4. Empata a cada persona con el catálogo existente por nombre normalizado (sin acentos ni
+     mayúsculas) + rama. Si no existe, crea un participante nuevo (PAR-xxxxx).
+  5. Reemplaza los registros previos de esa edición y distancia (se puede volver a correr con los
+     resultados oficiales y sustituye a los preliminares sin duplicar).
+
+No toca la procedencia (estado): el PDF solo trae el equipo/club.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import unicodedata
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATASETS = ROOT / 'assets' / 'datasets'
+
+ROW = re.compile(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d{1,2}:\d{2}(?::\d{2})?)\s+(\S.*?)\s*$')
+SECTION = re.compile(r'^(\dK)\s+(VARONIL|FEMENIL|ATLETAS ESPECIALES)$')
+EXPLICIT_GENDER = re.compile(r'\b(VARONIL|FEMENIL)\b')
+CATEGORY = re.compile(r'^\dK\s')
+GENDER_FRAGMENTS = {
+    'FEMENIL': ['F', 'FE', 'FEM', 'FEME', 'FEMEN', 'FEMENI', 'FEMENIL'],
+    'VARONIL': ['V', 'VA', 'VAR', 'VARO', 'VARON', 'VARONI', 'VARONIL'],
+}
+SKIP_PREFIXES = ('PRELIMINARES', 'OFICIALES', 'MARATON', 'MARATÓN', 'Page:', 'Place', 'Bib Num', 'Timing by')
+
+
+def normalize(text):
+    text = unicodedata.normalize('NFD', text or '')
+    text = ''.join(ch for ch in text if unicodedata.category(ch) != 'Mn')
+    return re.sub(r'\s+', ' ', text).strip().lower()
+
+
+def title_case(name):
+    words = re.sub(r'\s+', ' ', name).strip().split(' ')
+    return ' '.join(w[:1].upper() + w[1:].lower() if w else w for w in words)
+
+
+def clean_category(raw, gender):
+    text = re.sub(r'\s+-\s*$', '', raw.strip())          # "... FE -" = continuación en otra página
+    text = re.sub(r'\bCON ALE\w*$', 'CON ALETAS', text)
+    words = text.split(' ')
+    if words and words[-1] in GENDER_FRAGMENTS[gender]:
+        words = words[:-1]
+    text = ' '.join(words)
+    if gender not in text:
+        text = f'{text} {gender}'
+    return text
+
+
+NO_TEAM = {'', '.', '-', ':)', 'na', 'n/a', 'n.a.', 'no', 'ninguno', 'ninguna', 'sin equipo', 's/n', 'sn',
+           'none', 'ok', 'si', 'x', 'no tengo', 'no aplica'}
+
+
+def clean_team(raw):
+    """El PDF trae lo que cada persona escribió como club; quita vacíos y teléfonos."""
+    team = re.sub(r'\s+', ' ', raw or '').strip()
+    if normalize(team) in NO_TEAM or re.search(r'\d{7,}', team.replace(' ', '')):
+        return ''
+    return title_case(team)
+
+
+def parse_time(value):
+    parts = [int(p) for p in value.split(':')]
+    hours, minutes, seconds = (parts if len(parts) == 3 else [0, *parts])
+    return hours, minutes, seconds
+
+
+def parse_pdf(pdf_path):
+    try:
+        text = subprocess.run(['pdftotext', '-layout', str(pdf_path), '-'],
+                              check=True, capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        sys.exit('Falta pdftotext (instala poppler-utils).')
+
+    rows, unparsed = [], []
+    distance = gender = category = None
+    for line in text.split('\n'):
+        stripped = line.strip()
+        if not stripped or stripped == '.' or stripped.startswith(SKIP_PREFIXES) or re.match(r'^\d\d/\d\d/\d\d', stripped):
+            continue
+        section = SECTION.match(stripped)
+        if section:
+            distance, gender = section.groups()
+            category = None
+            if gender not in GENDER_FRAGMENTS:   # p. ej. "1K ATLETAS ESPECIALES": la rama viene en cada categoría
+                gender = None
+            continue
+        row = ROW.match(line)
+        if row:
+            if not (distance and gender and category):
+                unparsed.append(line)
+                continue
+            _bib, place_all, place_sex, place_div, time_value, rest = row.groups()
+            parts = re.split(r'\s{2,}', rest, maxsplit=1)
+            rows.append({
+                'lugar_general': int(place_all),
+                'lugar_rama': int(place_sex),
+                'lugar_categoria': int(place_div),
+                'tiempo': time_value,
+                'nombre': parts[0].strip(),
+                'equipo': parts[1].strip() if len(parts) > 1 else '',
+                'distancia': distance,
+                'sexo': gender,
+                'categoria': category,
+            })
+            continue
+        if CATEGORY.match(stripped):
+            explicit = EXPLICIT_GENDER.search(stripped)
+            if explicit:
+                gender = explicit.group(1)
+            if gender:
+                category = clean_category(stripped, gender)
+                continue
+        unparsed.append(line)
+    return rows, unparsed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('pdf')
+    parser.add_argument('--edicion', type=int, required=True)
+    parser.add_argument('--anio', type=int, required=True)
+    parser.add_argument('--evento-id', default='0', help='Id del evento en GranRetto, si se conoce (por defecto 0).')
+    parser.add_argument('--simular', action='store_true', help='Solo muestra el resumen; no escribe archivos.')
+    args = parser.parse_args()
+
+    rows, unparsed = parse_pdf(args.pdf)
+    if not rows:
+        sys.exit('No se encontraron resultados en el PDF.')
+    distances = {r['distancia'] for r in rows}
+    if len(distances) != 1:
+        sys.exit(f'Se esperaba una sola distancia por PDF y se encontraron: {sorted(distances)}')
+    distance = distances.pop()
+
+    events_path = DATASETS / 'events.json'
+    results_path = DATASETS / 'history_results.json'
+    participants_path = DATASETS / 'participants.json'
+    events = json.loads(events_path.read_text(encoding='utf-8'))
+    results = json.loads(results_path.read_text(encoding='utf-8'))
+    participants = json.loads(participants_path.read_text(encoding='utf-8'))
+
+    event = next((e for e in events if e.get('edition') == args.edicion), None)
+    event_name = (event or {}).get('name') or f'id={args.evento_id}_{args.edicion}_maratón_internacional_acapulco_{args.anio}'
+
+    # Quitar registros previos de esta edición y distancia (reimportación idempotente)
+    before = len(results)
+    results = [r for r in results if not (r.get('evento') == event_name and r.get('distancia') == distance)]
+    replaced = before - len(results)
+
+    # Índice de participantes por nombre normalizado + rama; con su última edición para desempatar
+    last_edition = defaultdict(int)
+    for r in results:
+        match = re.match(r'id=\d+_(\d+)_', r.get('evento', ''))
+        if match:
+            last_edition[r['participant_id']] = max(last_edition[r['participant_id']], int(match.group(1)))
+    index = defaultdict(list)
+    for p in participants:
+        index[(normalize(p.get('nombre_completo')), p.get('sexo'))].append(p)
+    by_id = {p['participant_id']: p for p in participants}
+    next_id = max(int(p['participant_id'].split('-')[1]) for p in participants) + 1
+
+    used_ids = set()
+    stats = Counter()
+    new_records = []
+    for row in rows:
+        key = (normalize(row['nombre']), row['sexo'])
+        candidates = [p for p in index.get(key, []) if p['participant_id'] not in used_ids]
+        if candidates:
+            candidates.sort(key=lambda p: last_edition[p['participant_id']], reverse=True)
+            participant = candidates[0]
+            stats['existentes'] += 1
+            if len(candidates) > 1:
+                stats['homonimos (se eligió el más reciente)'] += 1
+        else:
+            participant = {
+                'participant_id': f'PAR-{next_id:05d}',
+                'nombre_completo': title_case(row['nombre']),
+                'sexo': row['sexo'],
+                'edad_categorias': [],
+                'procedencias': [],
+            }
+            next_id += 1
+            participants.append(participant)
+            by_id[participant['participant_id']] = participant
+            index[key].append(participant)
+            stats['nuevos'] += 1
+        used_ids.add(participant['participant_id'])
+
+        age = re.search(r'(\d+)\s*-\s*(\d+)', row['categoria'])
+        if age:
+            label = f'{age.group(1)} - {age.group(2)}'
+            if label not in participant.setdefault('edad_categorias', []):
+                participant['edad_categorias'].append(label)
+
+        hours, minutes, seconds = parse_time(row['tiempo'])
+        total_minutes = round(hours * 60 + minutes + seconds / 60, 4)
+        new_records.append({
+            'history_id': f"{participant['participant_id']}|{event_name}|{distance}",
+            'participant_id': participant['participant_id'],
+            'nombre_completo': participant['nombre_completo'],
+            'evento': event_name,
+            'distancia': distance,
+            'categoria': row['categoria'],
+            'sexo': row['sexo'],
+            'procedencia': '',
+            'time_hours': hours,
+            'time_minutes': minutes,
+            'time_seconds': seconds,
+            'tiempo_label': f'{hours:02d}:{minutes:02d}:{seconds:02d}',
+            'tiempo_minutos': total_minutes,
+            'lugar_general': row['lugar_general'],
+            'lugar_rama': row['lugar_rama'],
+            'lugar_categoria': row['lugar_categoria'],
+            'equipo': clean_team(row['equipo']),
+        })
+
+    print(f'PDF: {args.pdf}')
+    print(f'Distancia {distance} · edición {args.edicion} ({args.anio}) · evento "{event_name}"')
+    print(f'Filas leídas: {len(rows)} · líneas sin interpretar: {len(unparsed)}')
+    for line in unparsed[:10]:
+        print('   ?', line.strip())
+    print(f'Registros previos reemplazados: {replaced}')
+    for label, value in stats.items():
+        print(f'  {label}: {value}')
+    print(f'Categorías: {len({r["categoria"] for r in rows})}')
+
+    if args.simular:
+        print('Simulación: no se escribió nada.')
+        return
+
+    results.extend(new_records)
+    if event:
+        event['name'] = event_name
+    else:
+        events.append({'id': max(e['id'] for e in events) + 1, 'name': event_name,
+                       'edition': args.edicion, 'year': args.anio, 'dates': str(args.anio)})
+    dump = lambda data: json.dumps(data, ensure_ascii=False, indent=2) + '\n'
+    results_path.write_text(dump(results), encoding='utf-8')
+    participants_path.write_text(dump(participants), encoding='utf-8')
+    events_path.write_text(dump(events), encoding='utf-8')
+    print('Listo: datasets actualizados.')
+
+
+if __name__ == '__main__':
+    main()
