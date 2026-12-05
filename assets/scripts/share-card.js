@@ -163,13 +163,16 @@
         return current;
     };
 
+    // maxWidth puede ser un número o una lista de anchos por línea (p. ej. la primera más corta
+    // para dejar espacio a la medalla); la última entrada aplica a las líneas siguientes.
     const wrapLines = (ctx, value, maxWidth, size, weight, maxLines) => {
+        const widthAt = index => (Array.isArray(maxWidth) ? maxWidth[Math.min(index, maxWidth.length - 1)] : maxWidth);
         const words = value.split(/\s+/).filter(Boolean);
         const lines = [];
         let current = '';
         words.forEach(word => {
             const candidate = current ? `${current} ${word}` : word;
-            if (measure(ctx, candidate, size, weight) <= maxWidth || !current) {
+            if (measure(ctx, candidate, size, weight) <= widthAt(lines.length) || !current) {
                 current = candidate;
             } else {
                 lines.push(current);
@@ -180,7 +183,7 @@
         if (lines.length <= maxLines) return lines;
         const kept = lines.slice(0, maxLines);
         let last = `${kept[maxLines - 1]} ${lines.slice(maxLines).join(' ')}`;
-        while (measure(ctx, `${last}…`, size, weight) > maxWidth && last.length > 1) last = last.slice(0, -1);
+        while (measure(ctx, `${last}…`, size, weight) > widthAt(maxLines - 1) && last.length > 1) last = last.slice(0, -1);
         kept[maxLines - 1] = `${last.trim()}…`;
         return kept;
     };
@@ -330,20 +333,31 @@
         return total;
     };
 
-    const drawHeader = (ctx, theme, W, P, top, title, subtitle) => {
+    // Tamaño máximo con el que valor + unidad caben en maxWidth (los tiempos con segundos son más anchos).
+    const fitValueUnit = (ctx, value, unit, maxWidth, size, unitScale = 0.32, min = 90) => {
+        let current = size;
+        const widthAt = valueSize => measure(ctx, value, valueSize, 800, -2)
+            + (unit ? valueSize * 0.08 + measure(ctx, unit, Math.max(26, valueSize * unitScale), 700) : 0);
+        while (current > min && widthAt(current) > maxWidth) current -= 4;
+        return current;
+    };
+
+    const drawHeader = (ctx, theme, W, P, top, title, subtitle, reserveRight = 0) => {
         const logoSize = 64;
         drawLogo(ctx, P, top, logoSize, theme);
         drawText(ctx, title, P + logoSize + 22, top + 28, {
             size: 28, weight: 800, color: theme.text, letterSpacing: 3, theme, maxWidth: W - 2 * P - logoSize - 200
         });
         drawText(ctx, subtitle, P + logoSize + 22, top + 64, {
-            size: 26, weight: 500, color: theme.muted, letterSpacing: 1.5, theme
+            size: 26, weight: 500, color: theme.muted, letterSpacing: 1.5, theme,
+            maxWidth: W - 2 * P - logoSize - 22 - reserveRight
         });
         return top + logoSize;
     };
 
     const drawName = (ctx, name, x, y, maxWidth, size, theme, maxLines = 2) => {
-        const fitted = Math.max(size * 0.72, fitSize(ctx, name, maxWidth * maxLines * 0.92, size, 800));
+        const widths = Array.from({ length: maxLines }, (_, index) => (Array.isArray(maxWidth) ? maxWidth[Math.min(index, maxWidth.length - 1)] : maxWidth));
+        const fitted = Math.max(size * 0.72, fitSize(ctx, name, widths.reduce((sum, width) => sum + width, 0) * 0.92, size, 800));
         const lines = wrapLines(ctx, name, maxWidth, fitted, 800, maxLines);
         const lineHeight = fitted * 1.06;
         lines.forEach((line, index) => {
@@ -388,12 +402,13 @@
         const story = H > 1500;
 
         const top = story ? 110 : 80;
-        drawHeader(ctx, theme, W, P, top, 'MARATÓN INTERNACIONAL ACAPULCO', `${data.editionLabel} · ${data.dates}`.toUpperCase());
+        drawHeader(ctx, theme, W, P, top, 'MARATÓN INTERNACIONAL ACAPULCO', `${data.editionLabel} · ${data.dates}`.toUpperCase(), data.medal ? 150 : 0);
         if (data.medal) {
             drawMedal(ctx, W - P - 60, top + (story ? 150 : 120), story ? 62 : 52, data.medal, theme);
         }
 
-        const nameMaxWidth = W - 2 * P - (data.medal ? 170 : 0);
+        // Solo la primera línea del nombre comparte altura con la medalla.
+        const nameMaxWidth = data.medal ? [W - 2 * P - 170, W - 2 * P] : W - 2 * P;
         let y = story ? 400 : 300;
         y = drawName(ctx, data.name, P, y, nameMaxWidth, story ? 96 : 80, theme);
         y += story ? 62 : 52;
@@ -403,9 +418,9 @@
 
         if (story) {
             y += 140;
-            drawText(ctx, 'TIEMPO', P, y, { size: 28, weight: 700, color: theme.muted, letterSpacing: 4, theme });
+            drawText(ctx, data.timeLabel || 'TIEMPO', P, y, { size: 28, weight: 700, color: theme.muted, letterSpacing: 4, theme });
             y += 210;
-            drawValueUnit(ctx, data.time.value, data.time.unit, P - 6, y, 230, theme);
+            drawValueUnit(ctx, data.time.value, data.time.unit, P - 6, y, fitValueUnit(ctx, data.time.value, data.time.unit, W - 2 * P, 230), theme);
             if (data.badge) {
                 drawPill(ctx, data.badge, P, y + 40, theme, { size: 26 });
             }
@@ -429,7 +444,7 @@
                     ctx.fill();
                     ctx.restore();
                     drawText(ctx, ring.label, lx + 36, rowY - 20, { size: 28, weight: 600, color: theme.muted, theme });
-                    const placeText = `${ring.place}°`;
+                    const placeText = `${ring.placeLabel || ring.place}°`;
                     const placeWidth = measure(ctx, placeText, 60, 800, -1);
                     drawText(ctx, placeText, lx, rowY + 44, { size: 60, weight: 800, color: theme.text, letterSpacing: -1, theme });
                     drawText(ctx, `de ${ring.totalLabel}`, lx + placeWidth + 14, rowY + 44, { size: 30, weight: 600, color: theme.muted, theme });
@@ -442,8 +457,9 @@
         } else {
             y += 100;
             const heroBaseline = Math.max(y + 170, 610);
-            drawText(ctx, 'TIEMPO', P, heroBaseline - 180, { size: 26, weight: 700, color: theme.muted, letterSpacing: 4, theme });
-            drawValueUnit(ctx, data.time.value, data.time.unit, P - 4, heroBaseline, 190, theme);
+            const ringLeft = W - P - 170 - 170 - 14;
+            drawText(ctx, data.timeLabel || 'TIEMPO', P, heroBaseline - 180, { size: 26, weight: 700, color: theme.muted, letterSpacing: 4, theme });
+            drawValueUnit(ctx, data.time.value, data.time.unit, P - 4, heroBaseline, fitValueUnit(ctx, data.time.value, data.time.unit, ringLeft - 28 - P, 190), theme);
             if (data.badge) {
                 drawPill(ctx, data.badge, P, heroBaseline + 34, theme, { size: 24 });
             }
@@ -467,7 +483,7 @@
                     ctx.fill();
                     ctx.restore();
                     drawText(ctx, ring.label, lx + 30, legendY, { size: 24, weight: 600, color: theme.muted, theme, maxWidth: colW - 40 });
-                    const placeText = `${ring.place}°`;
+                    const placeText = `${ring.placeLabel || ring.place}°`;
                     const placeWidth = measure(ctx, placeText, 52, 800, -1);
                     drawText(ctx, placeText, lx, legendY + 62, { size: 52, weight: 800, color: theme.text, letterSpacing: -1, theme });
                     drawText(ctx, `de ${ring.totalLabel}`, lx + placeWidth + 10, legendY + 62, { size: 24, weight: 600, color: theme.muted, theme });
@@ -481,31 +497,71 @@
 
     /* ---------- tarjeta de historial (resumen de carrera) ---------- */
 
-    const drawSplits = (ctx, splits, x, y, width, rowHeight, theme, options = {}) => {
-        const { labelWidth = 250, valueWidth = 230, size = 30 } = options;
-        const barX = x + labelWidth;
-        const barMax = width - labelWidth - valueWidth - 20;
-        const maxSpeed = Math.max(...splits.map(split => split.speed || 0), 0.0001);
-        const minSpeed = Math.min(...splits.map(split => split.speed || maxSpeed));
-        splits.forEach((split, index) => {
-            const rowY = y + index * rowHeight;
-            const centerY = rowY + rowHeight / 2;
-            drawText(ctx, split.label, x, centerY - 4, { size, weight: 800, color: theme.text, baseline: 'middle', theme });
-            drawText(ctx, split.sublabel, x, centerY + size * 0.85, { size: size * 0.7, weight: 500, color: theme.muted, baseline: 'middle', theme });
-            // Barra proporcional a la velocidad (más larga = más rápido), con un mínimo visible.
-            const normalized = maxSpeed === minSpeed ? 1 : 0.35 + 0.65 * ((split.speed - minSpeed) / (maxSpeed - minSpeed));
-            const barW = Math.max(24, barMax * (split.speed ? normalized : 0.1));
-            const barH = Math.min(36, rowHeight * 0.42);
+    // Columnas por distancia (1K | 5K). Cada barra es proporcional al tiempo dentro de su propia distancia.
+    const drawDistanceColumns = (ctx, groups, x, y, width, bottom, theme, story) => {
+        const gap = story ? 44 : 34;
+        const colW = (width - gap * (groups.length - 1)) / groups.length;
+        const headerH = story ? 74 : 58;
+        const rowH = story ? 112 : 76;
+        const labelSize = story ? 30 : 24;
+        const barH = story ? 18 : 14;
+        const maxRows = Math.max(1, Math.floor((bottom - y - headerH) / rowH));
+
+        groups.forEach((group, columnIndex) => {
+            const cx = x + columnIndex * (colW + gap);
+            const color = group.distance === '5K' ? theme.rings[2] : theme.rings[0];
+            const shown = group.items.slice(0, maxRows);
+            const headerBaseline = y + (story ? 44 : 34);
+
+            drawText(ctx, group.distance, cx, headerBaseline, { size: story ? 46 : 36, weight: 800, color, theme });
+            const countLabel = shown.length < group.items.length
+                ? `ÚLTIMAS ${shown.length} DE ${group.items.length}`
+                : `${group.items.length} ${group.items.length === 1 ? 'PRUEBA' : 'PRUEBAS'}`;
+            drawText(ctx, countLabel, cx + colW, headerBaseline, {
+                size: story ? 20 : 17, weight: 700, color: theme.faint, align: 'right', letterSpacing: 2, theme
+            });
             ctx.save();
-            roundRect(ctx, barX, centerY - barH / 2, barMax, barH, barH / 2);
-            ctx.fillStyle = theme.track;
-            ctx.fill();
-            roundRect(ctx, barX, centerY - barH / 2, barW, barH, barH / 2);
-            ctx.fillStyle = split.highlight ? theme.accent : theme.rings[1];
-            ctx.fill();
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = 0.5;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(cx, y + headerH - 16);
+            ctx.lineTo(cx + colW, y + headerH - 16);
+            ctx.stroke();
             ctx.restore();
-            drawText(ctx, split.value, x + width, centerY - 4, { size, weight: 800, color: split.highlight ? theme.accent : theme.text, align: 'right', baseline: 'middle', theme });
-            drawText(ctx, split.subvalue, x + width, centerY + size * 0.85, { size: size * 0.7, weight: 500, color: theme.muted, align: 'right', baseline: 'middle', theme });
+
+            const maxMinutes = Math.max(...group.items.map(item => item.minutes || 0), 0.0001);
+            shown.forEach((item, rowIndex) => {
+                const rowY = y + headerH + rowIndex * rowH;
+                const textY = rowY + labelSize;
+                drawText(ctx, item.label, cx, textY, { size: labelSize, weight: 800, color: theme.text, theme });
+                const labelWidth = measure(ctx, item.label, labelSize, 800);
+                drawText(ctx, item.sublabel, cx + labelWidth + 10, textY, { size: labelSize * 0.72, weight: 500, color: theme.muted, theme });
+                drawText(ctx, item.value, cx + colW, textY, {
+                    size: labelSize, weight: 800, color: item.highlight ? color : theme.text, align: 'right', theme
+                });
+
+                const barY = textY + (story ? 16 : 11);
+                const barW = Math.max(barH, colW * ((item.minutes || 0) / maxMinutes));
+                ctx.save();
+                roundRect(ctx, cx, barY, colW, barH, barH / 2);
+                ctx.fillStyle = theme.track;
+                ctx.fill();
+                roundRect(ctx, cx, barY, barW, barH, barH / 2);
+                ctx.fillStyle = color;
+                ctx.globalAlpha = item.highlight ? 1 : 0.55;
+                ctx.fill();
+                ctx.restore();
+
+                const footY = barY + barH + (story ? 28 : 20);
+                const footSize = story ? 21 : 17;
+                if (item.highlight) {
+                    drawText(ctx, 'MEJOR MARCA', cx, footY, { size: footSize, weight: 800, color, letterSpacing: 2, theme });
+                }
+                if (item.pace) {
+                    drawText(ctx, item.pace, cx + colW, footY, { size: footSize, weight: 500, color: theme.muted, align: 'right', theme });
+                }
+            });
         });
     };
 
@@ -541,19 +597,13 @@
         const panelsHeight = story ? 190 : 150;
         const panelsY = story ? H - 84 - 100 - panelsHeight : H - 64 - 90 - panelsHeight;
 
-        // "Parciales" por edición (estilo splits): barra proporcional a la velocidad
-        const rowHeight = story ? 104 : 72;
-        const titleY = y + (story ? 110 : 60);
-        const rowsTop = titleY + 18;
-        const fitRows = Math.max(0, Math.floor((panelsY - 40 - rowsTop) / rowHeight));
-        const allSplits = data.splits || [];
-        const splits = allSplits.slice(0, Math.min(story ? 6 : 4, fitRows));
-        if (splits.length) {
-            drawText(ctx, (data.splitsTitle || 'RITMO POR EDICIÓN').toUpperCase(), P, titleY, { size: story ? 26 : 22, weight: 700, color: theme.muted, letterSpacing: 3, theme });
-            if (allSplits.length > splits.length) {
-                drawText(ctx, `ÚLTIMAS ${splits.length} DE ${allSplits.length}`, W - P, titleY, { size: story ? 22 : 18, weight: 700, color: theme.faint, align: 'right', letterSpacing: 2, theme });
-            }
-            drawSplits(ctx, splits, P, rowsTop, W - 2 * P, rowHeight, theme, { size: story ? 34 : 26, labelWidth: story ? 260 : 220 });
+        const groups = (data.splitGroups || []).filter(group => group.items.length);
+        if (groups.length) {
+            const titleY = y + (story ? 110 : 60);
+            drawText(ctx, (data.splitsTitle || 'TIEMPOS POR DISTANCIA').toUpperCase(), P, titleY, {
+                size: story ? 26 : 22, weight: 700, color: theme.muted, letterSpacing: 3, theme
+            });
+            drawDistanceColumns(ctx, groups, P, titleY + 14, W - 2 * P, panelsY - 18, theme, story);
         }
 
         drawStatPanels(ctx, data.stats, P, panelsY, W - 2 * P, panelsHeight, theme, {

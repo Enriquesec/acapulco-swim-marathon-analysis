@@ -217,10 +217,12 @@ const eventGrowthAnnotationPlugin = {
             const currentVal = values[i];
             const previousVal = values[i - 1];
 
-            if (typeof currentVal !== 'number' || typeof previousVal !== 'number' || previousVal === 0) continue;
+            const base = typeof dataset.compareBase?.[i] === 'number' ? dataset.compareBase[i] : previousVal;
+            if (typeof currentVal !== 'number' || typeof base !== 'number' || base === 0) continue;
 
-            const percent = Math.round(((currentVal - previousVal) / previousVal) * 100);
-            const label = `${percent >= 0 ? '+' : ''}${percent}%`;
+            const percent = Math.round(((currentVal - base) / base) * 100);
+            const scope = dataset.compareLabel?.[i] ? ` en ${dataset.compareLabel[i]}` : '';
+            const label = `${percent >= 0 ? '+' : ''}${percent}%${scope}`;
             const midX = (current.x + previous.x) / 2;
             const midY = (current.y + previous.y) / 2;
 
@@ -444,7 +446,8 @@ const describeCategory = (raw = '') => {
     const cleaned = raw.toString().toUpperCase()
         .replace(/\b\d+\s*(K|KM)\b/g, ' ')
         .replace(/\b(FEMENIL|VARONIL|FEM|VAR|MIXTO)\b/g, ' ')
-        .replace(/[()]/g, ' ')
+        .replace(/\bATL\.?\s+ESP\.?/g, 'ATLETAS ESPECIALES')
+        .replace(/[()"“”']/g, ' ')
         .replace(/\s*-\s*/g, '-')
         .replace(/\s+/g, ' ')
         .trim();
@@ -452,8 +455,8 @@ const describeCategory = (raw = '') => {
     return cleaned
         .toLowerCase()
         .split(' ')
-        .map(word => {
-            if (word === 'años') return word;
+        .map((word, index) => {
+            if (word === 'años' || (index > 0 && ['y', 'con', 'de', 'menores', 'mayores', 'aletas'].includes(word))) return word;
             if (word.length === 1) return word.toUpperCase();
             return word.charAt(0).toUpperCase() + word.slice(1);
         })
@@ -473,7 +476,8 @@ const getEditionMeta = (edition, year) => {
         edition,
         label: edition ? `${getOrdinalEdition(edition)} edición` : `Edición ${year || ''}`.trim(),
         dates: meta.dates || (year ? String(year) : ''),
-        year: meta.year || year || null
+        year: meta.year || year || null,
+        preliminary: meta.status === 'en_curso'
     };
 };
 
@@ -606,7 +610,7 @@ async function setupResultsPage() {
             const latest = entry.records[0];
             const catalogOrigin = entry.catalog?.procedencias?.[0] || '';
             entry.gender = latest?.gender || entry.catalog?.sexo || '';
-            entry.origin = latest?.origin || catalogOrigin;
+            entry.origin = entry.records.find(record => record.origin)?.origin || catalogOrigin;
             entry.team = latest?.team || '';
             entry.origins = Array.from(new Set([...entry.records.map(r => r.origin), catalogOrigin].filter(Boolean)));
             entry.teams = Array.from(new Set(entry.records.map(r => r.team).filter(Boolean)));
@@ -942,9 +946,10 @@ async function setupResultsPage() {
                 badges.push(`<span class="activity-badge up">▲ ${escapeHtml(formatDuration(record.improvement))} más rápido que en ${escapeHtml(String(record.previousYear))}</span>`);
             }
             if (record.participationNumber === 1) badges.push('<span class="activity-badge">🌊 Debut en el maratón</span>');
+            if (meta.preliminary) badges.push('<span class="activity-badge warn" title="Resultados extraoficiales publicados por el cronometraje; pueden cambiar al oficializarse.">⏱ Resultado preliminar</span>');
             if (record.isOutlier) badges.push('<span class="activity-badge warn" title="El tiempo publicado parece incorrecto; no cuenta para marcas personales.">⚠ Tiempo atípico en el registro oficial</span>');
 
-            const genderSub = places.gender?.total ? `${places.gender.place}° de ${formatNumber(places.gender.total)}` : '';
+            const genderSub = places.gender?.total ? `${formatNumber(places.gender.place)}° de ${formatNumber(places.gender.total)}` : '';
             return `
                 <article class="activity-card">
                     <header class="activity-head">
@@ -959,10 +964,10 @@ async function setupResultsPage() {
                         ${metricBlock('Tiempo', time.value, time.unit)}
                         ${metricBlock('Ritmo', record.pace || '—', record.pace ? '/100m' : '')}
                         ${metricBlock('Categoría', places.category ? `${places.category.place}°` : '—', '', places.category?.total ? `de ${formatNumber(places.category.total)}` : '')}
-                        ${metricBlock('Rama', places.gender?.top ? `Top ${places.gender.top}%` : (places.gender ? `${places.gender.place}°` : '—'), '', genderSub)}
+                        ${metricBlock('Rama', places.gender?.top ? `Top ${places.gender.top}%` : (places.gender ? `${formatNumber(places.gender.place)}°` : '—'), '', genderSub)}
                     </div>
                     ${badges.length ? `<div class="activity-badges">${badges.join('')}</div>` : ''}
-                    ${places.general ? `<p class="activity-foot">General ${escapeHtml(record.distance)}: ${places.general.place}°${places.general.total ? ` de ${formatNumber(places.general.total)}` : ''} · Participación n.º ${record.participationNumber}</p>` : ''}
+                    ${places.general ? `<p class="activity-foot">General ${escapeHtml(record.distance)}: ${formatNumber(places.general.place)}°${places.general.total ? ` de ${formatNumber(places.general.total)}` : ''} · Participación n.º ${record.participationNumber}</p>` : ''}
                 </article>
             `;
         };
@@ -1015,8 +1020,33 @@ async function setupResultsPage() {
                 detailHonor.classList.toggle('hidden', !medal);
             }
 
-            detailContent.innerHTML = entry.records.length
-                ? entry.records.map(renderActivity).join('')
+            // Actividades separadas por distancia: 1K y 5K en columnas (apiladas en celular).
+            const columns = ['1K', '5K']
+                .map(distance => ({
+                    distance,
+                    items: entry.records
+                        .map((record, index) => ({ record, index }))
+                        .filter(item => item.record.distance === distance)
+                }))
+                .filter(column => column.items.length);
+            const otherItems = entry.records
+                .map((record, index) => ({ record, index }))
+                .filter(item => !['1K', '5K'].includes(item.record.distance));
+            if (otherItems.length) columns.push({ distance: 'Otras', items: otherItems });
+
+            detailContent.innerHTML = columns.length
+                ? `<div class="activity-columns ${columns.length > 1 ? 'cols-2' : ''}">${columns.map(column => {
+                    const best = splitTime(entry.bestTimes[column.distance]);
+                    return `
+                        <section class="activity-column">
+                            <header class="activity-column-head ${column.distance === '5K' ? 'is-5k' : ''}">
+                                <span class="activity-column-title">${escapeHtml(column.distance)}</span>
+                                <span class="activity-column-meta">${column.items.length} ${column.items.length === 1 ? 'prueba' : 'pruebas'}${best.unit ? ` · mejor ${escapeHtml(best.value)} ${escapeHtml(best.unit)}` : ''}</span>
+                            </header>
+                            ${column.items.map(item => renderActivity(item.record, item.index)).join('')}
+                        </section>
+                    `;
+                }).join('')}</div>`
                 : '<p class="text-gray-400">Esta persona está registrada, pero aún no tenemos resultados con tiempo para ella.</p>';
             if (shareCareerButton) shareCareerButton.disabled = !entry.records.length;
 
@@ -1052,6 +1082,7 @@ async function setupResultsPage() {
                 places.general && { label: `General ${record.distance}`, ...places.general }
             ].filter(ring => ring && ring.total).map(ring => ({
                 ...ring,
+                placeLabel: formatNumber(ring.place),
                 totalLabel: formatNumber(ring.total),
                 topLabel: `Top ${ring.top}%`
             }));
@@ -1061,6 +1092,7 @@ async function setupResultsPage() {
                 name: entry.name,
                 editionLabel: meta.label,
                 dates: meta.dates,
+                timeLabel: meta.preliminary ? 'TIEMPO PRELIMINAR' : 'TIEMPO',
                 subtitle: [record.distance, describeCategory(record.category), genderLabel].filter(Boolean).join(' · '),
                 time: splitTime(record.timeMinutes),
                 badge,
@@ -1094,19 +1126,23 @@ async function setupResultsPage() {
                     : { label: 'Pruebas', value: formatNumber(entry.records.length) }
             ];
 
-            const splits = entry.records
-                .filter(record => record.isValidTime)
-                .map(record => {
-                    const meta = getEditionMeta(record.eventEdition, record.year);
-                    return {
-                        label: `${getOrdinalEdition(record.eventEdition) || record.year} · ${record.distance}`,
-                        sublabel: String(meta.year || record.year || ''),
-                        value: formatDuration(record.timeMinutes),
-                        subvalue: record.pace ? `${record.pace} /100m` : '',
-                        speed: record.speed,
-                        highlight: record.isPR || entry.records.filter(r => r.distance === record.distance && r.isValidTime).length === 1
-                    };
-                });
+            const splitGroups = ['1K', '5K'].map(distance => {
+                const valid = entry.records.filter(record => record.distance === distance && record.isValidTime);
+                return {
+                    distance,
+                    items: valid.map(record => {
+                        const meta = getEditionMeta(record.eventEdition, record.year);
+                        return {
+                            label: getOrdinalEdition(record.eventEdition) || String(record.year || ''),
+                            sublabel: String(meta.year || record.year || ''),
+                            minutes: record.timeMinutes,
+                            value: formatDuration(record.timeMinutes),
+                            pace: record.pace ? `${record.pace} /100m` : '',
+                            highlight: record.isPR || valid.length === 1
+                        };
+                    })
+                };
+            }).filter(group => group.items.length);
 
             return {
                 type: 'career',
@@ -1114,8 +1150,8 @@ async function setupResultsPage() {
                 periodLabel: `${period} · ${entry.editionCount} ${entry.editionCount === 1 ? 'edición' : 'ediciones'}`,
                 subtitle: [formatGenderLabel(entry.gender), entry.origin, entry.mainTeam].filter(Boolean).join(' · '),
                 heroes,
-                splitsTitle: 'Tiempo y ritmo por edición',
-                splits,
+                splitsTitle: 'Tiempos por distancia',
+                splitGroups,
                 stats: [
                     { label: 'Mejor 1K', value: best1K.value, unit: best1K.unit, color: '#34d399' },
                     { label: 'Mejor 5K', value: best5K.value, unit: best5K.unit, color: '#fbbf24' },
@@ -1563,6 +1599,27 @@ const aggregateParticipantsByEvent = (records) => {
             if (a.year !== b.year) return a.year - b.year;
             return a.label.localeCompare(b.label);
         });
+};
+
+// La edición en curso puede traer solo algunas distancias (p. ej. el 1K preliminar). Se marca como
+// preliminar y su cambio se compara contra esas mismas distancias de la edición anterior.
+const markPreliminaryEditions = (eventStats, events = [], records = []) => {
+    const liveEditions = new Set(events.filter(event => event.status === 'en_curso').map(event => event.edition));
+    const distancesOf = edition => new Set(records.filter(record => record.edition === edition).map(record => record.distance));
+    eventStats.forEach((item, index) => {
+        if (!liveEditions.has(item.edition)) return;
+        item.preliminary = true;
+        const previous = eventStats[index - 1];
+        if (!previous) return;
+        const distances = distancesOf(item.edition);
+        const previousDistances = distancesOf(previous.edition);
+        if ([...previousDistances].every(distance => distances.has(distance))) return;
+        item.compareLabel = [...distances].sort().join(' y ');
+        item.compareBase = new Set(records
+            .filter(record => record.edition === previous.edition && distances.has(record.distance))
+            .map(record => record.participantKey)).size;
+    });
+    return eventStats;
 };
 
 const rankMedalists = (records) => {
@@ -2421,16 +2478,23 @@ const renderEventTrendChart = (data) => {
     yearTrendChartInstance = new Chart(canvas.getContext('2d'), {
         type: 'line',
         data: {
-            labels: data.map(item => item.label),
+            labels: data.map(item => (item.preliminary ? [item.label, 'preliminar'] : item.label)),
             datasets: [{
                 label: '',
                 data: data.map(item => item.count),
+                compareBase: data.map(item => item.compareBase ?? null),
+                compareLabel: data.map(item => item.compareLabel || ''),
+                segment: {
+                    borderDash: context => (data[context.p1DataIndex]?.preliminary ? [6, 6] : undefined)
+                },
                 borderColor: '#22d3ee',
                 backgroundColor: 'rgba(34, 211, 238, 0.2)',
                 tension: 0.3,
                 fill: true,
                 pointRadius: 5,
-                pointBackgroundColor: '#38bdf8',
+                pointBackgroundColor: data.map(item => (item.preliminary ? '#0f172a' : '#38bdf8')),
+                pointBorderColor: '#38bdf8',
+                pointBorderWidth: 2,
                 pointHoverRadius: 7
             }]
         },
@@ -2450,7 +2514,11 @@ const renderEventTrendChart = (data) => {
                 },
                 tooltip: {
                     callbacks: {
-                        label: context => `${formatNumber(context.parsed.y)} participantes`
+                        label: context => {
+                            const item = data[context.dataIndex] || {};
+                            const note = item.preliminary ? ` · preliminar${item.compareLabel ? `, solo ${item.compareLabel}` : ''}` : '';
+                            return `${formatNumber(context.parsed.y)} participantes${note}`;
+                        }
                     }
                 }
             },
@@ -2523,7 +2591,7 @@ async function initializeChronology() {
 
         renderChronologyAgeChart(normalizedRecords);
 
-        const participantsByEvent = aggregateParticipantsByEvent(normalizedRecords);
+        const participantsByEvent = markPreliminaryEditions(aggregateParticipantsByEvent(normalizedRecords), events, normalizedRecords);
         renderEventTrendChart(participantsByEvent);
 
         const updateEventGrowthSummary = (eventsStats = []) => {
@@ -2925,13 +2993,15 @@ function renderLiveEditionBanner(events = [], records = []) {
         return;
     }
 
-    const participants = new Set(records.filter(record => record.edition === live.edition).map(record => record.participantKey));
+    const liveRecords = records.filter(record => record.edition === live.edition);
+    const participants = new Set(liveRecords.map(record => record.participantKey));
+    const liveDistances = Array.from(new Set(liveRecords.map(record => record.distance))).sort();
     const hasResults = participants.size > 0;
     const title = live.status === 'proxima'
         ? `Próximamente: ${getOrdinalEdition(live.edition)} edición`
         : `Hoy se nada la ${getOrdinalEdition(live.edition)} edición`;
     const detail = hasResults
-        ? `Ya hay ${formatNumber(participants.size)} participantes con resultados de esta edición. Busca tu tiempo y compáralo con tu historial.`
+        ? `Ya están los resultados preliminares del ${liveDistances.join(' y ')}: ${formatNumber(participants.size)} nadadores. Busca tu tiempo y compáralo con tu historial.`
         : 'En cuanto se publiquen los resultados oficiales los agregaremos aquí junto con tu historial de ediciones anteriores.';
 
     banner.innerHTML = `
