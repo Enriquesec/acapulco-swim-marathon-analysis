@@ -25,6 +25,7 @@ import subprocess
 import sys
 import unicodedata
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -255,7 +256,13 @@ def main():
     results_path.write_text(dump(results), encoding='utf-8')
     participants_path.write_text(dump(participants), encoding='utf-8')
     events_path.write_text(dump(events), encoding='utf-8')
-    print('Listo: datasets actualizados.')
+
+    # Nueva versión en index.html para que los navegadores no usen los datos viejos guardados
+    index_path = ROOT / 'index.html'
+    version = datetime.now().strftime('%Y%m%d-%H%M')
+    html = index_path.read_text(encoding='utf-8')
+    index_path.write_text(re.sub(r'(\./assets/[\w./-]+\.(?:css|js))\?v=[\w.-]+', rf'\1?v={version}', html), encoding='utf-8')
+    print(f'Listo: datasets actualizados (versión {version}).')
 
 
 if __name__ == '__main__':
