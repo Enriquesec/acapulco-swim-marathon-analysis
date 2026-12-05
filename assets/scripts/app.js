@@ -1015,8 +1015,33 @@ async function setupResultsPage() {
                 detailHonor.classList.toggle('hidden', !medal);
             }
 
-            detailContent.innerHTML = entry.records.length
-                ? entry.records.map(renderActivity).join('')
+            // Actividades separadas por distancia: 1K y 5K en columnas (apiladas en celular).
+            const columns = ['1K', '5K']
+                .map(distance => ({
+                    distance,
+                    items: entry.records
+                        .map((record, index) => ({ record, index }))
+                        .filter(item => item.record.distance === distance)
+                }))
+                .filter(column => column.items.length);
+            const otherItems = entry.records
+                .map((record, index) => ({ record, index }))
+                .filter(item => !['1K', '5K'].includes(item.record.distance));
+            if (otherItems.length) columns.push({ distance: 'Otras', items: otherItems });
+
+            detailContent.innerHTML = columns.length
+                ? `<div class="activity-columns ${columns.length > 1 ? 'cols-2' : ''}">${columns.map(column => {
+                    const best = splitTime(entry.bestTimes[column.distance]);
+                    return `
+                        <section class="activity-column">
+                            <header class="activity-column-head ${column.distance === '5K' ? 'is-5k' : ''}">
+                                <span class="activity-column-title">${escapeHtml(column.distance)}</span>
+                                <span class="activity-column-meta">${column.items.length} ${column.items.length === 1 ? 'prueba' : 'pruebas'}${best.unit ? ` · mejor ${escapeHtml(best.value)} ${escapeHtml(best.unit)}` : ''}</span>
+                            </header>
+                            ${column.items.map(item => renderActivity(item.record, item.index)).join('')}
+                        </section>
+                    `;
+                }).join('')}</div>`
                 : '<p class="text-gray-400">Esta persona está registrada, pero aún no tenemos resultados con tiempo para ella.</p>';
             if (shareCareerButton) shareCareerButton.disabled = !entry.records.length;
 
@@ -1094,19 +1119,23 @@ async function setupResultsPage() {
                     : { label: 'Pruebas', value: formatNumber(entry.records.length) }
             ];
 
-            const splits = entry.records
-                .filter(record => record.isValidTime)
-                .map(record => {
-                    const meta = getEditionMeta(record.eventEdition, record.year);
-                    return {
-                        label: `${getOrdinalEdition(record.eventEdition) || record.year} · ${record.distance}`,
-                        sublabel: String(meta.year || record.year || ''),
-                        value: formatDuration(record.timeMinutes),
-                        subvalue: record.pace ? `${record.pace} /100m` : '',
-                        minutes: record.timeMinutes,
-                        highlight: record.isPR || entry.records.filter(r => r.distance === record.distance && r.isValidTime).length === 1
-                    };
-                });
+            const splitGroups = ['1K', '5K'].map(distance => {
+                const valid = entry.records.filter(record => record.distance === distance && record.isValidTime);
+                return {
+                    distance,
+                    items: valid.map(record => {
+                        const meta = getEditionMeta(record.eventEdition, record.year);
+                        return {
+                            label: getOrdinalEdition(record.eventEdition) || String(record.year || ''),
+                            sublabel: String(meta.year || record.year || ''),
+                            minutes: record.timeMinutes,
+                            value: formatDuration(record.timeMinutes),
+                            pace: record.pace ? `${record.pace} /100m` : '',
+                            highlight: record.isPR || valid.length === 1
+                        };
+                    })
+                };
+            }).filter(group => group.items.length);
 
             return {
                 type: 'career',
@@ -1114,8 +1143,8 @@ async function setupResultsPage() {
                 periodLabel: `${period} · ${entry.editionCount} ${entry.editionCount === 1 ? 'edición' : 'ediciones'}`,
                 subtitle: [formatGenderLabel(entry.gender), entry.origin, entry.mainTeam].filter(Boolean).join(' · '),
                 heroes,
-                splitsTitle: 'Tiempo y ritmo por edición',
-                splits,
+                splitsTitle: 'Tiempos por distancia',
+                splitGroups,
                 stats: [
                     { label: 'Mejor 1K', value: best1K.value, unit: best1K.unit, color: '#34d399' },
                     { label: 'Mejor 5K', value: best5K.value, unit: best5K.unit, color: '#fbbf24' },

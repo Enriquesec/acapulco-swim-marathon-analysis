@@ -481,29 +481,71 @@
 
     /* ---------- tarjeta de historial (resumen de carrera) ---------- */
 
-    const drawSplits = (ctx, splits, x, y, width, rowHeight, theme, options = {}) => {
-        const { labelWidth = 250, valueWidth = 230, size = 30 } = options;
-        const barX = x + labelWidth;
-        const barMax = width - labelWidth - valueWidth - 20;
-        const maxMinutes = Math.max(...splits.map(split => split.minutes || 0), 0.0001);
-        const barHeight = Math.min(36, rowHeight * 0.42);
-        splits.forEach((split, index) => {
-            const rowY = y + index * rowHeight;
-            const centerY = rowY + rowHeight / 2;
-            drawText(ctx, split.label, x, centerY - 4, { size, weight: 800, color: theme.text, baseline: 'middle', theme });
-            drawText(ctx, split.sublabel, x, centerY + size * 0.85, { size: size * 0.7, weight: 500, color: theme.muted, baseline: 'middle', theme });
-            // Barra proporcional al tiempo: la prueba más larga ocupa toda la barra.
-            const barW = Math.max(barHeight, barMax * ((split.minutes || 0) / maxMinutes));
+    // Columnas por distancia (1K | 5K). Cada barra es proporcional al tiempo dentro de su propia distancia.
+    const drawDistanceColumns = (ctx, groups, x, y, width, bottom, theme, story) => {
+        const gap = story ? 44 : 34;
+        const colW = (width - gap * (groups.length - 1)) / groups.length;
+        const headerH = story ? 74 : 58;
+        const rowH = story ? 112 : 76;
+        const labelSize = story ? 30 : 24;
+        const barH = story ? 18 : 14;
+        const maxRows = Math.max(1, Math.floor((bottom - y - headerH) / rowH));
+
+        groups.forEach((group, columnIndex) => {
+            const cx = x + columnIndex * (colW + gap);
+            const color = group.distance === '5K' ? theme.rings[2] : theme.rings[0];
+            const shown = group.items.slice(0, maxRows);
+            const headerBaseline = y + (story ? 44 : 34);
+
+            drawText(ctx, group.distance, cx, headerBaseline, { size: story ? 46 : 36, weight: 800, color, theme });
+            const countLabel = shown.length < group.items.length
+                ? `ÚLTIMAS ${shown.length} DE ${group.items.length}`
+                : `${group.items.length} ${group.items.length === 1 ? 'PRUEBA' : 'PRUEBAS'}`;
+            drawText(ctx, countLabel, cx + colW, headerBaseline, {
+                size: story ? 20 : 17, weight: 700, color: theme.faint, align: 'right', letterSpacing: 2, theme
+            });
             ctx.save();
-            roundRect(ctx, barX, centerY - barHeight / 2, barMax, barHeight, barHeight / 2);
-            ctx.fillStyle = theme.track;
-            ctx.fill();
-            roundRect(ctx, barX, centerY - barHeight / 2, barW, barHeight, barHeight / 2);
-            ctx.fillStyle = split.highlight ? theme.accent : theme.rings[1];
-            ctx.fill();
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = 0.5;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(cx, y + headerH - 16);
+            ctx.lineTo(cx + colW, y + headerH - 16);
+            ctx.stroke();
             ctx.restore();
-            drawText(ctx, split.value, x + width, centerY - 4, { size, weight: 800, color: split.highlight ? theme.accent : theme.text, align: 'right', baseline: 'middle', theme });
-            drawText(ctx, split.subvalue, x + width, centerY + size * 0.85, { size: size * 0.7, weight: 500, color: theme.muted, align: 'right', baseline: 'middle', theme });
+
+            const maxMinutes = Math.max(...group.items.map(item => item.minutes || 0), 0.0001);
+            shown.forEach((item, rowIndex) => {
+                const rowY = y + headerH + rowIndex * rowH;
+                const textY = rowY + labelSize;
+                drawText(ctx, item.label, cx, textY, { size: labelSize, weight: 800, color: theme.text, theme });
+                const labelWidth = measure(ctx, item.label, labelSize, 800);
+                drawText(ctx, item.sublabel, cx + labelWidth + 10, textY, { size: labelSize * 0.72, weight: 500, color: theme.muted, theme });
+                drawText(ctx, item.value, cx + colW, textY, {
+                    size: labelSize, weight: 800, color: item.highlight ? color : theme.text, align: 'right', theme
+                });
+
+                const barY = textY + (story ? 16 : 11);
+                const barW = Math.max(barH, colW * ((item.minutes || 0) / maxMinutes));
+                ctx.save();
+                roundRect(ctx, cx, barY, colW, barH, barH / 2);
+                ctx.fillStyle = theme.track;
+                ctx.fill();
+                roundRect(ctx, cx, barY, barW, barH, barH / 2);
+                ctx.fillStyle = color;
+                ctx.globalAlpha = item.highlight ? 1 : 0.55;
+                ctx.fill();
+                ctx.restore();
+
+                const footY = barY + barH + (story ? 28 : 20);
+                const footSize = story ? 21 : 17;
+                if (item.highlight) {
+                    drawText(ctx, 'MEJOR MARCA', cx, footY, { size: footSize, weight: 800, color, letterSpacing: 2, theme });
+                }
+                if (item.pace) {
+                    drawText(ctx, item.pace, cx + colW, footY, { size: footSize, weight: 500, color: theme.muted, align: 'right', theme });
+                }
+            });
         });
     };
 
@@ -539,19 +581,13 @@
         const panelsHeight = story ? 190 : 150;
         const panelsY = story ? H - 84 - 100 - panelsHeight : H - 64 - 90 - panelsHeight;
 
-        // "Parciales" por edición (estilo splits): barra proporcional a la velocidad
-        const rowHeight = story ? 104 : 72;
-        const titleY = y + (story ? 110 : 60);
-        const rowsTop = titleY + 18;
-        const fitRows = Math.max(0, Math.floor((panelsY - 40 - rowsTop) / rowHeight));
-        const allSplits = data.splits || [];
-        const splits = allSplits.slice(0, Math.min(story ? 6 : 4, fitRows));
-        if (splits.length) {
-            drawText(ctx, (data.splitsTitle || 'RITMO POR EDICIÓN').toUpperCase(), P, titleY, { size: story ? 26 : 22, weight: 700, color: theme.muted, letterSpacing: 3, theme });
-            if (allSplits.length > splits.length) {
-                drawText(ctx, `ÚLTIMAS ${splits.length} DE ${allSplits.length}`, W - P, titleY, { size: story ? 22 : 18, weight: 700, color: theme.faint, align: 'right', letterSpacing: 2, theme });
-            }
-            drawSplits(ctx, splits, P, rowsTop, W - 2 * P, rowHeight, theme, { size: story ? 34 : 26, labelWidth: story ? 260 : 220 });
+        const groups = (data.splitGroups || []).filter(group => group.items.length);
+        if (groups.length) {
+            const titleY = y + (story ? 110 : 60);
+            drawText(ctx, (data.splitsTitle || 'TIEMPOS POR DISTANCIA').toUpperCase(), P, titleY, {
+                size: story ? 26 : 22, weight: 700, color: theme.muted, letterSpacing: 3, theme
+            });
+            drawDistanceColumns(ctx, groups, P, titleY + 14, W - 2 * P, panelsY - 18, theme, story);
         }
 
         drawStatPanels(ctx, data.stats, P, panelsY, W - 2 * P, panelsHeight, theme, {
