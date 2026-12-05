@@ -2,6 +2,9 @@
 
 Sitio estático (HTML + JS sin framework) con resultados históricos, estadísticas y cuadro de honor.
 
+> **Proyecto independiente y no oficial.** No está afiliado, patrocinado ni avalado por el comité organizador del
+> Maratón Internacional Acapulco ni por la empresa de cronometraje. Los resultados válidos son los que publica la organización.
+
 ## Estructura
 
 - `index.html`: contenedor, navegación y rutas (`#/panorama`, `#/resultados`, `#/resultados/<id>`, `#/cuadro-de-honor`, `#/acerca`).

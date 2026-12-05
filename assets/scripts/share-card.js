@@ -367,7 +367,7 @@
     };
 
     const drawFooter = (ctx, data, theme, W, P, y) => {
-        drawText(ctx, 'Consulta tu historial en', P, y - 36, { size: 24, weight: 500, color: theme.faint, theme });
+        drawText(ctx, 'Consulta tu historial (sitio no oficial) en', P, y - 36, { size: 24, weight: 500, color: theme.faint, theme });
         drawText(ctx, data.siteLabel || '', P, y, { size: 28, weight: 700, color: theme.text, theme, maxWidth: W - 2 * P - 330 });
         drawText(ctx, '#MaratónAcapulco', W - P, y, { size: 30, weight: 800, color: theme.accent, align: 'right', theme });
     };
