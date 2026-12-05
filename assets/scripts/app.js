@@ -403,6 +403,99 @@ const formatDuration = (minutes) => {
     return `${mins}${secLabel} min`;
 };
 
+const DISTANCE_KM = { '1K': 1, '5K': 5 };
+const MEDAL_NAMES = { 1: 'Oro', 2: 'Plata', 3: 'Bronce' };
+const MEDAL_EMOJI = { 1: '🥇', 2: '🥈', 3: '🥉' };
+
+// Un tiempo es plausible si el ritmo queda entre 54 s y 10 min por cada 100 m.
+// Algunos registros oficiales traen tiempos imposibles (p. ej. 5K en 11 min); esos no cuentan
+// para marcas personales, mejoras, ritmos ni gráficas.
+const isPlausibleTime = (minutes, distance) => {
+    if (typeof minutes !== 'number' || Number.isNaN(minutes) || minutes <= 0) return false;
+    const km = DISTANCE_KM[distance];
+    if (!km) return true;
+    const per100 = minutes / (km * 10);
+    return per100 >= 0.9 && per100 <= 10;
+};
+
+// Ritmo por cada 100 m (métrica estándar de natación).
+const formatPace = (minutes, km) => {
+    if (typeof minutes !== 'number' || minutes <= 0 || !km) return null;
+    const per100 = minutes / (km * 10);
+    if (per100 < 0.9 || per100 > 10) return null;
+    const totalSeconds = Math.round(per100 * 60);
+    return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, '0')}`;
+};
+
+// Separa un tiempo en número grande + unidad (estilo reloj deportivo).
+const splitTime = (minutes) => {
+    if (typeof minutes !== 'number' || Number.isNaN(minutes) || minutes <= 0) return { value: '—', unit: '' };
+    const totalSeconds = Math.round(minutes * 60);
+    const hours = Math.floor(totalSeconds / 3600);
+    const mins = Math.floor((totalSeconds % 3600) / 60);
+    const secs = totalSeconds % 60;
+    if (hours > 0) {
+        return { value: `${hours}:${String(mins).padStart(2, '0')}${secs ? `:${String(secs).padStart(2, '0')}` : ''}`, unit: 'h' };
+    }
+    return { value: secs ? `${mins}:${String(secs).padStart(2, '0')}` : `${mins}`, unit: 'min' };
+};
+
+const describeCategory = (raw = '') => {
+    const cleaned = raw.toString().toUpperCase()
+        .replace(/\b\d+\s*(K|KM)\b/g, ' ')
+        .replace(/\b(FEMENIL|VARONIL|FEM|VAR|MIXTO)\b/g, ' ')
+        .replace(/[()]/g, ' ')
+        .replace(/\s*-\s*/g, '-')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned) return 'Categoría única';
+    return cleaned
+        .toLowerCase()
+        .split(' ')
+        .map(word => {
+            if (word === 'años') return word;
+            if (word.length === 1) return word.toUpperCase();
+            return word.charAt(0).toUpperCase() + word.slice(1);
+        })
+        .join(' ');
+};
+
+const getInitials = (name = '') => {
+    const words = name.split(/\s+/).filter(Boolean);
+    if (!words.length) return '?';
+    const second = words.length >= 3 ? words[words.length - 2] : words[1];
+    return `${words[0][0]}${second ? second[0] : ''}`.toUpperCase();
+};
+
+const getEditionMeta = (edition, year) => {
+    const meta = editionCatalog.find(event => event.edition === edition) || {};
+    return {
+        edition,
+        label: edition ? `${getOrdinalEdition(edition)} edición` : `Edición ${year || ''}`.trim(),
+        dates: meta.dates || (year ? String(year) : ''),
+        year: meta.year || year || null
+    };
+};
+
+const buildPlaceInfo = (place, total) => {
+    const numericPlace = Number(place);
+    if (!numericPlace || numericPlace < 1) return null;
+    const validTotal = total && total >= numericPlace ? total : null;
+    return {
+        place: numericPlace,
+        total: validTotal,
+        ratio: validTotal ? (validTotal - numericPlace + 1) / validTotal : 0,
+        top: validTotal ? Math.max(1, Math.ceil((numericPlace / validTotal) * 100)) : null
+    };
+};
+
+const getSiteLabel = () => `${window.location.host}${window.location.pathname.replace(/index\.html$/, '').replace(/\/$/, '')}`;
+
+const slugify = (value = '') => normalizeText(value).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+const SWIM_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 18c1.5 0 2.5-1 4-1s2.5 1 4 1 2.5-1 4-1 2.5 1 4 1 2.5-1 4-1"/><path d="M2 13c1.5 0 2.5-1 4-1s2.5 1 4 1 2.5-1 4-1 2.5 1 4 1 2.5-1 4-1"/><circle cx="17" cy="5" r="2"/><path d="m7 10 4-4 3 3"/></svg>';
+const SHARE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/></svg>';
+
 let participantProgressChartInstance = null;
 
 async function setupResultsPage() {
@@ -419,7 +512,10 @@ async function setupResultsPage() {
     const detailStats = document.getElementById('detailStats');
     const progressWrapper = document.getElementById('detailProgress');
     const closeDetailButton = document.getElementById('closeParticipantDetail');
-    const shareButton = document.getElementById('shareParticipant');
+    const detailAvatar = document.getElementById('detailAvatar');
+    const detailHonor = document.getElementById('detailHonor');
+    const copyLinkButton = document.getElementById('copyProfileLink');
+    const shareCareerButton = document.getElementById('shareCareer');
     const resultsNavigation = document.getElementById('resultsNavigation');
     const prevResultsButton = document.getElementById('prevResults');
     const nextResultsButton = document.getElementById('nextResults');
@@ -453,6 +549,7 @@ async function setupResultsPage() {
             team: result.equipo || '',
             origin: result.procedencia || result.estado_estandarizado || '',
             eventEdition: eventInfo.edition,
+            eventRaw: result.evento || result.event || '',
             gender: result.sexo || result.gender || '',
             edad: result.edad,
             categoria: result.categoria,
@@ -518,7 +615,7 @@ async function setupResultsPage() {
             entry.distances = Array.from(new Set(entry.records.map(r => r.distance))).sort();
             entry.bestTimes = {};
             entry.records.forEach(record => {
-                if (typeof record.timeMinutes !== 'number' || record.timeMinutes <= 0) return;
+                if (!isPlausibleTime(record.timeMinutes, record.distance)) return;
                 const current = entry.bestTimes[record.distance];
                 if (current === undefined || record.timeMinutes < current) {
                     entry.bestTimes[record.distance] = record.timeMinutes;
@@ -557,6 +654,22 @@ async function setupResultsPage() {
         if (!document.body.contains(resultsContainer)) return;
 
         const competitors = buildCompetitors(rawResults.map(normalizeResult), participantsCatalog);
+
+        // Tamaño de cada clasificación (general, rama y categoría) para mostrar "7° de 4,701" y el "Top %".
+        const fieldTotals = new Map();
+        const bumpTotal = (key, place) => {
+            const entry = fieldTotals.get(key) || { count: 0, max: 0 };
+            entry.count += 1;
+            if (place > entry.max) entry.max = place;
+            fieldTotals.set(key, entry);
+        };
+        rawResults.forEach(result => {
+            const eventRaw = result.evento || result.event || '';
+            const distance = normalizeDistanceLabel(result.distancia || result.distance);
+            bumpTotal(`g|${eventRaw}|${distance}`, Number(result.lugar_general) || 0);
+            bumpTotal(`r|${eventRaw}|${distance}|${normalizeText(result.sexo || result.gender)}`, Number(result.lugar_rama) || 0);
+            bumpTotal(`c|${eventRaw}|${normalizeText(result.categoria || result.category)}`, Number(result.lugar_categoria) || 0);
+        });
         const competitorByKey = new Map(competitors.map(entry => [entry.key, entry]));
         const medalLookup = new Map(
             rankMedalists(statsRecords).map((entry, index) => [normalizeText(entry.key), {
@@ -691,7 +804,7 @@ async function setupResultsPage() {
                 participantProgressChartInstance = null;
             }
 
-            const timedRecords = entry.records.filter(record => typeof record.timeMinutes === 'number' && record.timeMinutes > 0);
+            const timedRecords = entry.records.filter(record => isPlausibleTime(record.timeMinutes, record.distance));
             if (timedRecords.length < 2 || typeof Chart === 'undefined') {
                 progressWrapper.classList.add('hidden');
                 return;
@@ -754,92 +867,410 @@ async function setupResultsPage() {
             });
         };
 
-        const statTile = (label, value, accent = 'text-white') => `
-            <div class="stat-tile">
-                <p class="stat-tile-label">${escapeHtml(label)}</p>
-                <p class="stat-tile-value ${accent}">${escapeHtml(value)}</p>
+        const getFieldTotal = (key) => {
+            const entry = fieldTotals.get(key);
+            return entry ? Math.max(entry.count, entry.max) : null;
+        };
+
+        // Calcula una sola vez por persona: ritmo, totales de cada clasificación, marcas personales y mejoras.
+        const enrichEntry = (entry) => {
+            if (entry.enriched) return entry;
+            const chronological = [...entry.records].sort((a, b) => sortRecordsDesc(b, a));
+            const timedCount = {};
+            chronological.forEach(record => {
+                record.isValidTime = isPlausibleTime(record.timeMinutes, record.distance);
+                record.isOutlier = record.timeMinutes > 0 && !record.isValidTime;
+                if (record.isValidTime) timedCount[record.distance] = (timedCount[record.distance] || 0) + 1;
+            });
+            const lastByDistance = {};
+            chronological.forEach((record, index) => {
+                const km = DISTANCE_KM[record.distance] || null;
+                record.participationNumber = index + 1;
+                record.km = km;
+                record.pace = formatPace(record.timeMinutes, km);
+                record.speed = record.pace ? km / record.timeMinutes : null;
+                record.totals = {
+                    category: getFieldTotal(`c|${record.eventRaw}|${normalizeText(record.categoria || record.category)}`),
+                    gender: getFieldTotal(`r|${record.eventRaw}|${record.distance}|${normalizeText(record.gender)}`),
+                    general: getFieldTotal(`g|${record.eventRaw}|${record.distance}`)
+                };
+                const previous = lastByDistance[record.distance];
+                record.improvement = previous && record.isValidTime ? previous.timeMinutes - record.timeMinutes : null;
+                record.previousYear = previous ? previous.year : null;
+                if (record.isValidTime) lastByDistance[record.distance] = record;
+                record.isPR = false;
+            });
+            Object.keys(entry.bestTimes).forEach(distance => {
+                if ((timedCount[distance] || 0) < 2) return;
+                const best = chronological.find(record => record.distance === distance && record.timeMinutes === entry.bestTimes[distance]);
+                if (best) best.isPR = true;
+            });
+            entry.totalKm = entry.records.reduce((sum, record) => sum + (record.km || 0), 0);
+            entry.editionCount = new Set(entry.records.map(record => record.eventEdition || record.year)).size;
+            entry.enriched = true;
+            return entry;
+        };
+
+        const getRecordPlaces = (record) => ({
+            category: buildPlaceInfo(record.positionCategory, record.totals?.category),
+            gender: buildPlaceInfo(record.positionGender, record.totals?.gender),
+            general: buildPlaceInfo(record.positionGeneral, record.totals?.general)
+        });
+
+        const metricBlock = (label, value, unit = '', sub = '') => `
+            <div class="activity-metric">
+                <p class="activity-metric-label">${escapeHtml(label)}</p>
+                <p class="activity-metric-value">${escapeHtml(value)}${unit ? `<span>${escapeHtml(unit)}</span>` : ''}</p>
+                ${sub ? `<p class="activity-metric-sub">${escapeHtml(sub)}</p>` : ''}
             </div>
         `;
 
-        const renderRecord = (record) => {
-            const place = (value) => (value === null || value === undefined || value === '' ? '—' : `${value}°`);
-            const podium = Number(record.positionCategory) >= 1 && Number(record.positionCategory) <= 3;
+        const renderActivity = (record, index) => {
+            const places = getRecordPlaces(record);
+            const meta = getEditionMeta(record.eventEdition, record.year);
+            const time = splitTime(record.timeMinutes);
+            const medal = places.category && places.category.place <= 3 ? places.category.place : null;
+
+            const badges = [];
+            if (medal) {
+                badges.push(`<span class="activity-badge medal-${medal}">${MEDAL_EMOJI[medal]} ${MEDAL_NAMES[medal]} en su categoría</span>`);
+            } else if (places.category && places.category.place <= 6) {
+                badges.push(`<span class="activity-badge">🏅 ${places.category.place}° lugar en su categoría</span>`);
+            }
+            if (record.isPR) badges.push('<span class="activity-badge pr">⚡ Mejor marca personal</span>');
+            if (record.improvement > 0) {
+                badges.push(`<span class="activity-badge up">▲ ${escapeHtml(formatDuration(record.improvement))} más rápido que en ${escapeHtml(String(record.previousYear))}</span>`);
+            }
+            if (record.participationNumber === 1) badges.push('<span class="activity-badge">🌊 Debut en el maratón</span>');
+            if (record.isOutlier) badges.push('<span class="activity-badge warn" title="El tiempo publicado parece incorrecto; no cuenta para marcas personales.">⚠ Tiempo atípico en el registro oficial</span>');
+
+            const genderSub = places.gender?.total ? `${places.gender.place}° de ${formatNumber(places.gender.total)}` : '';
             return `
-                <div class="bg-gray-800/60 rounded-lg p-3 ${podium ? 'ring-1 ring-yellow-400/40' : ''}">
-                    <div class="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                            <p class="text-base font-semibold text-white">${escapeHtml(formatShortEventLabel(record.eventEdition, record.year, 'Edición N/D'))}${podium ? ' 🏅' : ''}</p>
-                            <p class="text-xs text-gray-400">${escapeHtml(record.category)}</p>
+                <article class="activity-card">
+                    <header class="activity-head">
+                        <div class="activity-icon ${record.distance === '5K' ? 'is-5k' : ''}">${SWIM_ICON}</div>
+                        <div class="min-w-0 flex-1">
+                            <h4 class="activity-title">${escapeHtml(meta.label)} · ${escapeHtml(record.distance)}</h4>
+                            <p class="activity-sub">${escapeHtml(meta.dates)} · ${escapeHtml(describeCategory(record.category))}</p>
                         </div>
-                        <p class="text-lg font-bold text-green-400">${escapeHtml(record.timeLabel)}</p>
+                        <button type="button" class="activity-share" data-share-record="${index}" aria-label="Compartir este resultado">${SHARE_ICON}<span>Compartir</span></button>
+                    </header>
+                    <div class="activity-metrics">
+                        ${metricBlock('Tiempo', time.value, time.unit)}
+                        ${metricBlock('Ritmo', record.pace || '—', record.pace ? '/100m' : '')}
+                        ${metricBlock('Categoría', places.category ? `${places.category.place}°` : '—', '', places.category?.total ? `de ${formatNumber(places.category.total)}` : '')}
+                        ${metricBlock('Rama', places.gender?.top ? `Top ${places.gender.top}%` : (places.gender ? `${places.gender.place}°` : '—'), '', genderSub)}
                     </div>
-                    <div class="grid grid-cols-3 gap-2 text-center text-xs mt-2">
-                        <div class="bg-gray-900 rounded-md py-2"><p class="text-gray-400">Categoría</p><p class="text-base font-bold">${place(record.positionCategory)}</p></div>
-                        <div class="bg-gray-900 rounded-md py-2"><p class="text-gray-400">Rama</p><p class="text-base font-bold">${place(record.positionGender)}</p></div>
-                        <div class="bg-gray-900 rounded-md py-2"><p class="text-gray-400">General</p><p class="text-base font-bold">${place(record.positionGeneral)}</p></div>
-                    </div>
-                </div>
+                    ${badges.length ? `<div class="activity-badges">${badges.join('')}</div>` : ''}
+                    ${places.general ? `<p class="activity-foot">General ${escapeHtml(record.distance)}: ${places.general.place}°${places.general.total ? ` de ${formatNumber(places.general.total)}` : ''} · Participación n.º ${record.participationNumber}</p>` : ''}
+                </article>
             `;
         };
 
+        const profileStat = (label, value, unit = '', accent = '') => `
+            <div class="profile-stat">
+                <p class="profile-stat-value ${accent}">${escapeHtml(value)}${unit ? `<span>${escapeHtml(unit)}</span>` : ''}</p>
+                <p class="profile-stat-label">${escapeHtml(label)}</p>
+            </div>
+        `;
+
+        let activeEntry = null;
+
         const renderParticipantDetail = (entry) => {
             if (!participantDetail || !detailContent) return;
+            enrichEntry(entry);
+            activeEntry = entry;
 
             resultsContainer.classList.add('hidden');
             hideResultsNavigation();
             participantDetail.classList.remove('hidden');
             detailName.textContent = entry.name;
+            if (detailAvatar) detailAvatar.textContent = getInitials(entry.name);
 
             const chips = [
                 formatGenderLabel(entry.gender),
                 entry.origins.length ? entry.origins.join(' · ') : null,
-                entry.mainTeam ? `Equipo: ${entry.mainTeam}` : null
+                entry.mainTeam || null
             ].filter(Boolean);
             if (detailChips) {
-                detailChips.innerHTML = chips.map(chip => `<span class="filter-chip text-xs">${escapeHtml(chip)}</span>`).join('');
+                detailChips.innerHTML = chips.map(chip => `<span class="profile-chip">${escapeHtml(chip)}</span>`).join('');
             }
 
             const medal = medalLookup.get(entry.key);
-            const bestCategoryPlace = entry.records
-                .map(record => Number(record.positionCategory))
-                .filter(value => value > 0)
-                .sort((a, b) => a - b)[0];
-
+            const best1K = splitTime(entry.bestTimes['1K']);
+            const best5K = splitTime(entry.bestTimes['5K']);
             if (detailStats) {
                 detailStats.innerHTML = [
-                    statTile('Ediciones', formatNumber(new Set(entry.records.map(r => r.eventEdition || r.year)).size)),
-                    statTile('Mejor 1K', formatDuration(entry.bestTimes['1K']) || '—', 'text-green-300'),
-                    statTile('Mejor 5K', formatDuration(entry.bestTimes['5K']) || '—', 'text-yellow-300'),
-                    statTile('Mejor lugar (cat.)', bestCategoryPlace ? `${bestCategoryPlace}°` : '—'),
-                    statTile('Cuadro de honor', medal ? `#${formatNumber(medal.rank)} · ${medal.total} med.` : '—', medal ? 'text-yellow-300' : 'text-white')
+                    profileStat('Ediciones', formatNumber(entry.editionCount)),
+                    profileStat('Km nadados', formatNumber(entry.totalKm), 'km'),
+                    profileStat('Mejor 1K', best1K.value, best1K.unit, 'text-green-300'),
+                    profileStat('Mejor 5K', best5K.value, best5K.unit, 'text-yellow-300'),
+                    profileStat('Medallas', medal ? formatNumber(medal.total) : '0', '', medal ? 'text-yellow-300' : '')
                 ].join('');
             }
-
-            const sections = ['1K', '5K'].map(distance => {
-                const sectionRecords = entry.records.filter(record => record.distance === distance);
-                const body = sectionRecords.length
-                    ? sectionRecords.map(renderRecord).join('')
-                    : '<div class="bg-gray-800/40 rounded-lg p-4 text-sm text-gray-500 text-center">Sin participaciones registradas</div>';
-                return `
-                    <div class="bg-gray-900 rounded-xl p-4 border border-gray-800 h-full flex flex-col">
-                        <div class="flex items-center justify-between mb-3">
-                            <p class="text-sm font-bold uppercase tracking-wide ${distance === '1K' ? 'text-green-400' : 'text-yellow-300'}">${distance}</p>
-                            <p class="text-xs text-gray-400">${sectionRecords.length} ${sectionRecords.length === 1 ? 'participación' : 'participaciones'}</p>
-                        </div>
-                        <div class="space-y-3 flex-1">${body}</div>
-                    </div>
-                `;
-            });
+            if (detailHonor) {
+                detailHonor.innerHTML = medal
+                    ? `🏆 Lugar <strong>#${formatNumber(medal.rank)}</strong> del <a href="${buildRouteHash('cuadro-de-honor')}" class="underline underline-offset-4 hover:text-green-300">cuadro de honor histórico</a>`
+                    : '';
+                detailHonor.classList.toggle('hidden', !medal);
+            }
 
             detailContent.innerHTML = entry.records.length
-                ? `<div class="grid md:grid-cols-2 gap-4">${sections.join('')}</div>`
+                ? entry.records.map(renderActivity).join('')
                 : '<p class="text-gray-400">Esta persona está registrada, pero aún no tenemos resultados con tiempo para ella.</p>';
+            if (shareCareerButton) shareCareerButton.disabled = !entry.records.length;
 
             renderProgressChart(entry);
             participantDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
         };
 
+        /* ---------- Imagen para compartir ---------- */
+
+        const shareDialog = document.getElementById('shareDialog');
+        const shareCanvas = document.getElementById('shareCanvas');
+        const shareContentSelect = document.getElementById('shareContent');
+        const sharePreview = document.getElementById('sharePreview');
+        const shareNativeButton = document.getElementById('shareNative');
+        const shareDownloadButton = document.getElementById('shareDownload');
+        const shareThemeHint = document.getElementById('shareThemeHint');
+        const shareState = { content: 'career', format: 'story', theme: 'oceano' };
+
+        const buildResultCardData = (entry, record) => {
+            const places = getRecordPlaces(record);
+            const meta = getEditionMeta(record.eventEdition, record.year);
+            const medal = places.category && places.category.place <= 3 ? places.category.place : null;
+            let badge = null;
+            if (record.isPR) badge = 'MEJOR MARCA PERSONAL';
+            else if (record.improvement > 0) badge = `${formatDuration(record.improvement).toUpperCase()} MÁS RÁPIDO QUE EN ${record.previousYear}`;
+            else if (!medal && places.category && places.category.place <= 6) badge = `${places.category.place}° LUGAR EN SU CATEGORÍA`;
+            else if (record.participationNumber === 1) badge = 'DEBUT EN EL MARATÓN';
+
+            const genderLabel = formatGenderLabel(record.gender || entry.gender);
+            const rings = [
+                places.category && { label: 'Categoría', ...places.category },
+                places.gender && { label: `Rama ${genderLabel.toLowerCase()}`, ...places.gender },
+                places.general && { label: `General ${record.distance}`, ...places.general }
+            ].filter(ring => ring && ring.total).map(ring => ({
+                ...ring,
+                totalLabel: formatNumber(ring.total),
+                topLabel: `Top ${ring.top}%`
+            }));
+
+            return {
+                type: 'result',
+                name: entry.name,
+                editionLabel: meta.label,
+                dates: meta.dates,
+                subtitle: [record.distance, describeCategory(record.category), genderLabel].filter(Boolean).join(' · '),
+                time: splitTime(record.timeMinutes),
+                badge,
+                medal,
+                rings,
+                stats: [
+                    { label: 'Distancia', value: record.km ? String(record.km) : '—', unit: record.km ? 'km' : '' },
+                    { label: 'Ritmo', value: record.pace || '—', unit: record.pace ? '/100m' : '' },
+                    { label: 'Participación', value: `${record.participationNumber}ª` }
+                ],
+                siteLabel: getSiteLabel()
+            };
+        };
+
+        const buildCareerCardData = (entry) => {
+            const medal = medalLookup.get(entry.key);
+            const bestCategoryPlace = entry.records
+                .map(record => Number(record.positionCategory))
+                .filter(value => value > 0)
+                .sort((a, b) => a - b)[0];
+            const years = entry.years;
+            const period = years.length > 1 ? `${years[0]}–${years[years.length - 1]}` : `${years[0] || ''}`;
+            const best1K = splitTime(entry.bestTimes['1K']);
+            const best5K = splitTime(entry.bestTimes['5K']);
+
+            const heroes = [
+                { label: 'Km nadados', value: formatNumber(entry.totalKm), unit: 'km' },
+                { label: 'Ediciones', value: formatNumber(entry.editionCount) },
+                medal
+                    ? { label: 'Medallas', value: formatNumber(medal.total) }
+                    : { label: 'Pruebas', value: formatNumber(entry.records.length) }
+            ];
+
+            const splits = entry.records
+                .filter(record => record.isValidTime)
+                .map(record => {
+                    const meta = getEditionMeta(record.eventEdition, record.year);
+                    return {
+                        label: `${getOrdinalEdition(record.eventEdition) || record.year} · ${record.distance}`,
+                        sublabel: String(meta.year || record.year || ''),
+                        value: formatDuration(record.timeMinutes),
+                        subvalue: record.pace ? `${record.pace} /100m` : '',
+                        speed: record.speed,
+                        highlight: record.isPR || entry.records.filter(r => r.distance === record.distance && r.isValidTime).length === 1
+                    };
+                });
+
+            return {
+                type: 'career',
+                name: entry.name,
+                periodLabel: `${period} · ${entry.editionCount} ${entry.editionCount === 1 ? 'edición' : 'ediciones'}`,
+                subtitle: [formatGenderLabel(entry.gender), entry.origin, entry.mainTeam].filter(Boolean).join(' · '),
+                heroes,
+                splitsTitle: 'Tiempo y ritmo por edición',
+                splits,
+                stats: [
+                    { label: 'Mejor 1K', value: best1K.value, unit: best1K.unit, color: '#34d399' },
+                    { label: 'Mejor 5K', value: best5K.value, unit: best5K.unit, color: '#fbbf24' },
+                    { label: 'Mejor lugar', value: bestCategoryPlace ? `${bestCategoryPlace}°` : '—', unit: bestCategoryPlace ? 'cat.' : '' }
+                ],
+                siteLabel: getSiteLabel()
+            };
+        };
+
+        const getShareRecord = () => (shareState.content === 'career' || !activeEntry
+            ? null
+            : activeEntry.records[Number(shareState.content)] || null);
+
+        const renderShareCanvas = async () => {
+            if (!activeEntry || !shareCanvas || typeof ShareCard === 'undefined') return;
+            const record = getShareRecord();
+            const data = record ? buildResultCardData(activeEntry, record) : buildCareerCardData(activeEntry);
+            await ShareCard.render(shareCanvas, data, { format: shareState.format, theme: shareState.theme });
+            sharePreview?.classList.toggle('is-transparent', shareState.theme === 'transparente');
+            shareThemeHint?.classList.toggle('hidden', shareState.theme !== 'transparente');
+            document.querySelectorAll('[data-share-format]').forEach(button => {
+                button.classList.toggle('active', button.getAttribute('data-share-format') === shareState.format);
+            });
+            document.querySelectorAll('[data-share-theme]').forEach(button => {
+                button.classList.toggle('active', button.getAttribute('data-share-theme') === shareState.theme);
+            });
+        };
+
+        const getShareFileName = () => {
+            const record = getShareRecord();
+            const suffix = record ? `${record.eventEdition || record.year}-${record.distance}` : 'historial';
+            return `maraton-acapulco-${slugify(activeEntry?.name || 'resultado')}-${suffix.toLowerCase()}-${shareState.format}.png`;
+        };
+
+        const getShareText = () => {
+            const record = getShareRecord();
+            const url = window.location.href;
+            if (record) {
+                const meta = getEditionMeta(record.eventEdition, record.year);
+                return `Nadé ${record.distance} en ${formatDuration(record.timeMinutes) || '—'} en la ${meta.label} del Maratón Internacional Acapulco 🌊 #MaratónAcapulco ${url}`;
+            }
+            return `Mi historia en el Maratón Internacional Acapulco: ${activeEntry.editionCount} ediciones y ${activeEntry.totalKm} km nadados 🌊 #MaratónAcapulco ${url}`;
+        };
+
+        const trackShare = (method) => {
+            if (typeof window.gtag === 'function') {
+                window.gtag('event', 'share', {
+                    method,
+                    content_type: shareState.content === 'career' ? 'historial' : 'resultado',
+                    item_id: `${shareState.format}-${shareState.theme}`
+                });
+            }
+        };
+
+        const downloadBlob = (blob, fileName) => {
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = fileName;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+        };
+
+        const canShareFiles = (() => {
+            try {
+                const probe = new File([new Blob(['x'], { type: 'image/png' })], 'probe.png', { type: 'image/png' });
+                return Boolean(navigator.canShare && navigator.canShare({ files: [probe] }));
+            } catch (error) {
+                return false;
+            }
+        })();
+        shareNativeButton?.classList.toggle('hidden', !canShareFiles);
+        if (!canShareFiles) shareDownloadButton?.classList.add('cta-button');
+
+        const openShareDialog = (content = 'career') => {
+            if (!activeEntry || !shareDialog) return;
+            shareState.content = String(content);
+            if (shareContentSelect) {
+                shareContentSelect.innerHTML = [
+                    '<option value="career">Mi historial completo</option>',
+                    ...activeEntry.records.map((record, index) => {
+                        const meta = getEditionMeta(record.eventEdition, record.year);
+                        return `<option value="${index}">${escapeHtml(`${meta.label} · ${record.distance} · ${formatDuration(record.timeMinutes) || '—'}`)}</option>`;
+                    })
+                ].join('');
+                shareContentSelect.value = shareState.content;
+            }
+            if (typeof shareDialog.showModal === 'function') shareDialog.showModal();
+            else shareDialog.setAttribute('open', '');
+            renderShareCanvas();
+        };
+
+        shareContentSelect?.addEventListener('change', () => {
+            shareState.content = shareContentSelect.value;
+            renderShareCanvas();
+        });
+        document.querySelectorAll('[data-share-format]').forEach(button => {
+            button.addEventListener('click', () => {
+                shareState.format = button.getAttribute('data-share-format');
+                renderShareCanvas();
+            });
+        });
+        document.querySelectorAll('[data-share-theme]').forEach(button => {
+            button.addEventListener('click', () => {
+                shareState.theme = button.getAttribute('data-share-theme');
+                renderShareCanvas();
+            });
+        });
+
+        shareDownloadButton?.addEventListener('click', async () => {
+            const blob = await ShareCard.toBlob(shareCanvas);
+            downloadBlob(blob, getShareFileName());
+            trackShare('descarga');
+        });
+
+        shareNativeButton?.addEventListener('click', async () => {
+            const blob = await ShareCard.toBlob(shareCanvas);
+            const file = new File([blob], getShareFileName(), { type: 'image/png' });
+            try {
+                await navigator.share({ files: [file], title: 'Maratón Internacional Acapulco', text: getShareText() });
+                trackShare('compartir');
+            } catch (error) {
+                if (error?.name !== 'AbortError') downloadBlob(blob, getShareFileName());
+            }
+        });
+
+        document.getElementById('shareCopyText')?.addEventListener('click', async (event) => {
+            const button = event.currentTarget;
+            const original = button.textContent;
+            try {
+                await navigator.clipboard.writeText(getShareText());
+                button.textContent = '¡Texto copiado!';
+            } catch (error) {
+                window.prompt('Copia este texto:', getShareText());
+            }
+            setTimeout(() => { button.textContent = original; }, 2000);
+        });
+
+        document.getElementById('shareClose')?.addEventListener('click', () => shareDialog?.close());
+        shareDialog?.addEventListener('click', (event) => {
+            if (event.target === shareDialog) shareDialog.close();
+        });
+
+        shareCareerButton?.addEventListener('click', () => openShareDialog('career'));
+        detailContent?.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-share-record]');
+            if (button) openShareDialog(button.getAttribute('data-share-record'));
+        });
+
+
         const closeParticipantDetail = () => {
+            if (shareDialog?.open) shareDialog.close();
+            activeEntry = null;
             participantDetail?.classList.add('hidden');
             resultsContainer.classList.remove('hidden');
             updateNavigation(currentResults.length);
@@ -875,20 +1306,16 @@ async function setupResultsPage() {
             window.location.hash = buildRouteHash('resultados');
         });
 
-        shareButton?.addEventListener('click', async () => {
+        copyLinkButton?.addEventListener('click', async () => {
             const url = window.location.href;
-            const originalLabel = shareButton.textContent;
+            const originalLabel = copyLinkButton.textContent;
             try {
-                if (navigator.share && window.matchMedia('(pointer: coarse)').matches) {
-                    await navigator.share({ title: document.title, text: detailName.textContent, url });
-                    return;
-                }
                 await navigator.clipboard.writeText(url);
-                shareButton.textContent = '¡Enlace copiado!';
+                copyLinkButton.textContent = '¡Enlace copiado!';
             } catch (error) {
                 window.prompt('Copia este enlace:', url);
             }
-            setTimeout(() => { shareButton.textContent = originalLabel; }, 2000);
+            setTimeout(() => { copyLinkButton.textContent = originalLabel; }, 2000);
         });
 
         window.activeRouteParamHandler = handleRouteParam;

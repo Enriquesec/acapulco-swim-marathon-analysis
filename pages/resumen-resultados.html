@@ -17,25 +17,86 @@
         <p id="searchStatus" class="text-sm text-gray-400 text-center" aria-live="polite">Cargando participantes…</p>
     </section>
 
-    <section id="participantDetail" class="panel hidden scroll-mt-24" aria-live="polite">
-        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <section id="participantDetail" class="hidden scroll-mt-24 space-y-4" aria-live="polite">
+        <div class="flex flex-wrap items-center justify-between gap-3">
             <button id="closeParticipantDetail" type="button" class="pill-button text-sm">← Volver a la búsqueda</button>
-            <button id="shareParticipant" type="button" class="pill-button text-sm">Compartir perfil</button>
+            <button id="copyProfileLink" type="button" class="pill-button text-sm">Copiar enlace del perfil</button>
         </div>
-        <div class="space-y-3 text-center md:text-left">
-            <p class="eyebrow">Perfil del participante</p>
-            <h2 id="detailName" class="text-2xl md:text-3xl font-extrabold text-white">—</h2>
-            <div id="detailChips" class="flex flex-wrap justify-center md:justify-start gap-2"></div>
+
+        <div class="profile-card">
+            <div class="profile-identity">
+                <div id="detailAvatar" class="profile-avatar" aria-hidden="true">—</div>
+                <div class="min-w-0 flex-1">
+                    <p class="eyebrow">Nadador(a) · Maratón Acapulco</p>
+                    <h2 id="detailName" class="profile-name">—</h2>
+                    <div id="detailChips" class="flex flex-wrap gap-2 mt-2"></div>
+                </div>
+                <button id="shareCareer" type="button" class="cta-button profile-share">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/></svg>
+                    Compartir mi historial
+                </button>
+            </div>
+            <div id="detailStats" class="profile-stats"></div>
+            <p id="detailHonor" class="profile-honor hidden"></p>
         </div>
-        <div id="detailStats" class="grid grid-cols-2 md:grid-cols-5 gap-2 mt-5"></div>
-        <div id="detailProgress" class="mt-5 hidden">
+
+        <div id="detailProgress" class="panel hidden">
             <p class="eyebrow mb-2">Evolución de tiempos</p>
-            <div class="chart-wrapper h-64">
+            <div class="chart-wrapper h-56 md:h-64">
                 <canvas id="participantProgressChart" class="chart-canvas" aria-label="Evolución de tiempos por edición"></canvas>
             </div>
         </div>
-        <div id="detailContent" class="mt-5 text-sm text-gray-300"></div>
+
+        <div class="flex items-end justify-between gap-3 pt-2">
+            <h3 class="text-xl font-extrabold text-white">Actividades</h3>
+            <p class="text-xs text-gray-400">Toca <strong class="text-gray-200">Compartir</strong> en cualquier prueba para crear tu imagen</p>
+        </div>
+        <div id="detailContent" class="activity-feed"></div>
     </section>
+
+    <dialog id="shareDialog" class="share-dialog" aria-labelledby="shareDialogTitle">
+        <div class="share-layout">
+            <div id="sharePreview" class="share-preview">
+                <canvas id="shareCanvas" width="1080" height="1920" aria-label="Vista previa de la imagen para compartir"></canvas>
+            </div>
+            <div class="share-controls">
+                <div class="flex items-center justify-between gap-3">
+                    <h2 id="shareDialogTitle" class="text-xl font-extrabold text-white">Comparte tu resultado</h2>
+                    <button id="shareClose" type="button" class="share-close" aria-label="Cerrar">✕</button>
+                </div>
+
+                <div class="space-y-2">
+                    <label for="shareContent" class="share-label">¿Qué quieres compartir?</label>
+                    <select id="shareContent" class="w-full p-2.5 bg-gray-800 text-white rounded-lg border border-gray-700 focus:outline-none focus:ring-2 focus:ring-green-400"></select>
+                </div>
+
+                <div class="space-y-2">
+                    <p class="share-label">Formato</p>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" data-share-format="story" class="filter-toggle">Historia 9:16</button>
+                        <button type="button" data-share-format="post" class="filter-toggle">Publicación 4:5</button>
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <p class="share-label">Estilo</p>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" data-share-theme="oceano" class="filter-toggle">Océano</button>
+                        <button type="button" data-share-theme="reloj" class="filter-toggle">Reloj</button>
+                        <button type="button" data-share-theme="transparente" class="filter-toggle">Transparente</button>
+                    </div>
+                    <p id="shareThemeHint" class="text-xs text-gray-400 hidden">Fondo transparente: descárgala y colócala encima de una foto tuya en tu historia de Instagram, como un sticker.</p>
+                </div>
+
+                <div class="share-actions">
+                    <button id="shareNative" type="button" class="cta-button hidden">Compartir imagen</button>
+                    <button id="shareDownload" type="button" class="pill-button">Descargar imagen</button>
+                    <button id="shareCopyText" type="button" class="pill-button">Copiar texto y enlace</button>
+                </div>
+                <p class="text-xs text-gray-500 leading-relaxed">En el celular, «Compartir imagen» la envía directo a Instagram, Facebook o WhatsApp. En computadora, descárgala y súbela a tu historia o publicación. Pega el texto copiado en la descripción para que tus amigos encuentren tu perfil.</p>
+            </div>
+        </div>
+    </dialog>
 
     <section id="resultsContainer" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></section>
 
