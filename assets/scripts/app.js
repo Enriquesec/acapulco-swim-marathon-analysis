@@ -1103,7 +1103,7 @@ async function setupResultsPage() {
                         sublabel: String(meta.year || record.year || ''),
                         value: formatDuration(record.timeMinutes),
                         subvalue: record.pace ? `${record.pace} /100m` : '',
-                        speed: record.speed,
+                        minutes: record.timeMinutes,
                         highlight: record.isPR || entry.records.filter(r => r.distance === record.distance && r.isValidTime).length === 1
                     };
                 });

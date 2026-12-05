@@ -485,22 +485,20 @@
         const { labelWidth = 250, valueWidth = 230, size = 30 } = options;
         const barX = x + labelWidth;
         const barMax = width - labelWidth - valueWidth - 20;
-        const maxSpeed = Math.max(...splits.map(split => split.speed || 0), 0.0001);
-        const minSpeed = Math.min(...splits.map(split => split.speed || maxSpeed));
+        const maxMinutes = Math.max(...splits.map(split => split.minutes || 0), 0.0001);
+        const barHeight = Math.min(36, rowHeight * 0.42);
         splits.forEach((split, index) => {
             const rowY = y + index * rowHeight;
             const centerY = rowY + rowHeight / 2;
             drawText(ctx, split.label, x, centerY - 4, { size, weight: 800, color: theme.text, baseline: 'middle', theme });
             drawText(ctx, split.sublabel, x, centerY + size * 0.85, { size: size * 0.7, weight: 500, color: theme.muted, baseline: 'middle', theme });
-            // Barra proporcional a la velocidad (más larga = más rápido), con un mínimo visible.
-            const normalized = maxSpeed === minSpeed ? 1 : 0.35 + 0.65 * ((split.speed - minSpeed) / (maxSpeed - minSpeed));
-            const barW = Math.max(24, barMax * (split.speed ? normalized : 0.1));
-            const barH = Math.min(36, rowHeight * 0.42);
+            // Barra proporcional al tiempo: la prueba más larga ocupa toda la barra.
+            const barW = Math.max(barHeight, barMax * ((split.minutes || 0) / maxMinutes));
             ctx.save();
-            roundRect(ctx, barX, centerY - barH / 2, barMax, barH, barH / 2);
+            roundRect(ctx, barX, centerY - barHeight / 2, barMax, barHeight, barHeight / 2);
             ctx.fillStyle = theme.track;
             ctx.fill();
-            roundRect(ctx, barX, centerY - barH / 2, barW, barH, barH / 2);
+            roundRect(ctx, barX, centerY - barHeight / 2, barW, barHeight, barHeight / 2);
             ctx.fillStyle = split.highlight ? theme.accent : theme.rings[1];
             ctx.fill();
             ctx.restore();
