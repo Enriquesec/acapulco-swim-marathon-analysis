@@ -35,6 +35,9 @@ ROW = re.compile(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d{1,2}:\d{2}(?::\d{2})?
 SECTION = re.compile(r'^(\dK)\s+(VARONIL|FEMENIL|ATLETAS ESPECIALES)$')
 EXPLICIT_GENDER = re.compile(r'\b(VARONIL|FEMENIL)\b')
 CATEGORY = re.compile(r'^\dK\s')
+# Categorías mal configuradas en el cronometraje, p. ej. "19-24 Female" dentro de la rama varonil.
+# Se importan con la rama de la sección y sin lugar en categoría (ese lugar no corresponde a una categoría real).
+ODD_CATEGORY = re.compile(r'^(\d+)\s*-\s*(\d+)\s+(?:FEMALE|MALE|F|M)$', re.IGNORECASE)
 GENDER_FRAGMENTS = {
     'FEMENIL': ['F', 'FE', 'FEM', 'FEME', 'FEMEN', 'FEMENI', 'FEMENIL'],
     'VARONIL': ['V', 'VA', 'VAR', 'VARO', 'VARON', 'VARONI', 'VARONIL'],
@@ -92,6 +95,7 @@ def parse_pdf(pdf_path):
 
     rows, unparsed = [], []
     distance = gender = category = None
+    odd_category = False
     for line in text.split('\n'):
         stripped = line.strip()
         if not stripped or stripped == '.' or stripped.startswith(SKIP_PREFIXES) or re.match(r'^\d\d/\d\d/\d\d', stripped):
@@ -100,6 +104,7 @@ def parse_pdf(pdf_path):
         if section:
             distance, gender = section.groups()
             category = None
+            odd_category = False
             if gender not in GENDER_FRAGMENTS:   # p. ej. "1K ATLETAS ESPECIALES": la rama viene en cada categoría
                 gender = None
             continue
@@ -113,7 +118,7 @@ def parse_pdf(pdf_path):
             rows.append({
                 'lugar_general': int(place_all),
                 'lugar_rama': int(place_sex),
-                'lugar_categoria': int(place_div),
+                'lugar_categoria': None if odd_category else int(place_div),
                 'tiempo': time_value,
                 'nombre': parts[0].strip(),
                 'equipo': parts[1].strip() if len(parts) > 1 else '',
@@ -128,7 +133,13 @@ def parse_pdf(pdf_path):
                 gender = explicit.group(1)
             if gender:
                 category = clean_category(stripped, gender)
+                odd_category = False
                 continue
+        odd = ODD_CATEGORY.match(stripped)
+        if odd and distance and gender:
+            category = f'{distance} {odd.group(1)} - {odd.group(2)} AÑOS {gender}'
+            odd_category = True
+            continue
         unparsed.append(line)
     return rows, unparsed
 
@@ -247,6 +258,14 @@ def main():
         return
 
     results.extend(new_records)
+
+    # Participantes que se quedaron sin resultados (p. ej. creados por una importación anterior de esta
+    # misma edición cuyo nombre cambió en la versión nueva del PDF).
+    with_results = {r['participant_id'] for r in results}
+    orphans = [p for p in participants if p['participant_id'] not in with_results]
+    if orphans:
+        participants = [p for p in participants if p['participant_id'] in with_results]
+        print(f'Participantes sin resultados eliminados: {len(orphans)}')
     if event:
         event['name'] = event_name
     else:
