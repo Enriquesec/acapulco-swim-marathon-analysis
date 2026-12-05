@@ -36,4 +36,16 @@ npm run build:css
    Si el `name` de la edición está vacío lo llena (`--evento-id` permite poner el id de GranRetto).
 3. Cuando la edición termine, quita `status` (o usa `"finalizado"`) y la nota de resultados preliminares.
 
+## Publicar cambios sin que se queden en caché
+
+`index.html` carga estilos y scripts con `?v=<versión>`, y `app.js` usa esa misma versión para pedir
+las secciones y los datos. Antes de publicar un cambio de código corre:
+
+```bash
+python3 tools/nueva_version.py
+```
+
+El importador de resultados ya actualiza la versión por su cuenta. (GitHub Pages deja que el navegador
+reutilice `index.html` hasta 10 minutos; después de eso todos reciben la versión nueva.)
+
 Para probar en local: `python3 -m http.server` y abre `http://localhost:8000`.

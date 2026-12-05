@@ -31,10 +31,21 @@ const escapeHtml = (value = '') => value
 const editionYearMap = {};
 let editionCatalog = [];
 
+// Versión de los archivos: se toma del ?v= con el que index.html carga este script. Al cambiar ese
+// número, los navegadores descargan de nuevo secciones y datos en lugar de usar su copia guardada.
+const ASSET_VERSION = (() => {
+    try {
+        return new URL(document.currentScript.src).searchParams.get('v') || '';
+    } catch (error) {
+        return '';
+    }
+})();
+const withVersion = (path) => (ASSET_VERSION ? `${path}${path.includes('?') ? '&' : '?'}v=${encodeURIComponent(ASSET_VERSION)}` : path);
+
 const jsonCache = new Map();
 const fetchJson = (path) => {
     if (!jsonCache.has(path)) {
-        const request = fetch(path)
+        const request = fetch(withVersion(path))
             .then(response => {
                 if (!response.ok) {
                     throw new Error(`No se pudo cargar ${path} (${response.status})`);
@@ -332,7 +343,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (!contentCache.has(targetFile)) {
                 contentDiv.innerHTML = '<p class="text-center text-gray-400 py-16">Cargando sección...</p>';
-                const response = await fetch(`./${targetFile}`);
+                const response = await fetch(withVersion(`./${targetFile}`));
                 if (!response.ok) {
                     throw new Error(`Error ${response.status}: No se pudo cargar el contenido.`);
                 }
