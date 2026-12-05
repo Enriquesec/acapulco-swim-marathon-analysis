@@ -751,6 +751,13 @@ async function setupResultsPage() {
         const runSearch = () => {
             const term = normalizeText(searchInput.value).replace(/\s+/g, ' ');
 
+            // Buscar con un perfil abierto regresa a la lista de resultados; el perfil queda en el
+            // historial del navegador para volver a él con «Atrás».
+            if (activeEntry) {
+                closeParticipantDetail();
+                if (parseRoute().param) history.pushState(null, '', buildRouteHash('resultados'));
+            }
+
             if (!term) {
                 currentResults = [];
                 resultsContainer.innerHTML = '';
