@@ -1,0 +1,12 @@
+{
+  "name": "acapulco-swim-marathon-analysis",
+  "private": true,
+  "description": "Análisis histórico del Maratón Internacional de Acapulco (sitio estático).",
+  "scripts": {
+    "build:css": "tailwindcss -c tailwind.config.js -i assets/styles/tailwind.input.css -o assets/styles/tailwind.css --minify",
+    "watch:css": "tailwindcss -c tailwind.config.js -i assets/styles/tailwind.input.css -o assets/styles/tailwind.css --watch"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}

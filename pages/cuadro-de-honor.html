@@ -4,38 +4,54 @@
         <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mt-1">
             <h1 class="text-3xl md:text-4xl font-bold">Medallero histórico</h1>
             <p class="text-sm text-gray-300 max-w-2xl">
-                Mostramos a las y los participantes con más podios históricos. Las posiciones del 1° al 6° cuentan como medallas,
+                Las y los participantes con más podios históricos. Los lugares del 1° al 6° de cada categoría cuentan como medallas,
                 con prioridad absoluta para el oro, luego plata, bronce y así sucesivamente.
             </p>
         </div>
     </section>
 
-    <section class="grid gap-4 lg:grid-cols-2">
+    <section class="grid gap-4 grid-cols-1 sm:grid-cols-3">
         <div class="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg space-y-1">
             <p class="text-xs uppercase text-gray-400">Participantes con medallas</p>
             <p id="honorBoardAthletes" class="text-3xl font-extrabold text-green-400">—</p>
-            <p class="text-sm text-gray-400">Personas que han terminado en los primeros 6 lugares.</p>
+            <p class="text-sm text-gray-400">Personas que han terminado entre los primeros 6 de su categoría.</p>
         </div>
         <div class="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg space-y-1">
             <p class="text-xs uppercase text-gray-400">Medallas contabilizadas</p>
             <p id="honorBoardTotalMedals" class="text-3xl font-extrabold text-yellow-400">—</p>
-            <p class="text-sm text-gray-400">Suma de todos los podios (1° a 6° lugares).</p>
+            <p class="text-sm text-gray-400">Suma de todos los lugares del 1° al 6°.</p>
+        </div>
+        <div class="bg-gray-800 p-5 rounded-xl border border-gray-700 shadow-lg space-y-1">
+            <p class="text-xs uppercase text-gray-400">Oros repartidos</p>
+            <p id="honorBoardGolds" class="text-3xl font-extrabold text-yellow-300">—</p>
+            <p class="text-sm text-gray-400">Primeros lugares de categoría en todas las ediciones.</p>
         </div>
     </section>
 
-    <section class="bg-gray-800 border border-gray-700 rounded-xl shadow-lg p-6 space-y-4">
+    <section class="bg-gray-800 border border-gray-700 rounded-xl shadow-lg p-4 md:p-6 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="space-y-1">
-                <p class="text-xs uppercase tracking-wide text-gray-400">Ordenado por peso de medallas</p>
-                <div class="flex flex-wrap items-center gap-2">
-                    <h2 class="text-2xl font-semibold text-green-400">Top histórico de medallistas</h2>
-                    <span class="px-3 py-1 rounded-full bg-gray-700 text-xs text-gray-200">Oro > Plata > Bronce > 4° > 5° > 6°</span>
-                </div>
+                <h2 class="text-2xl font-semibold text-green-400">Top histórico de medallistas</h2>
+                <span class="inline-block px-3 py-1 rounded-full bg-gray-700 text-xs text-gray-200">Oro &gt; Plata &gt; Bronce &gt; 4° &gt; 5° &gt; 6°</span>
             </div>
-            <div class="flex items-center gap-2">
-                <button id="honorBoardPrev" class="p-2 rounded-lg bg-gray-700 hover:bg-gray-600 text-gray-200 focus:outline-none focus:ring focus:ring-green-500/40" aria-label="Ver medallistas anteriores">◀</button>
-                <span id="honorBoardSlideInfo" class="text-sm text-gray-300">Mostrando 10 medallistas</span>
-                <button id="honorBoardNext" class="p-2 rounded-lg bg-gray-700 hover:bg-gray-600 text-gray-200 focus:outline-none focus:ring focus:ring-green-500/40" aria-label="Ver medallistas siguientes">▶</button>
+            <label class="search-box w-full md:w-72" for="honorBoardSearch">
+                <span class="sr-only">Buscar en el medallero</span>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+                <input type="search" id="honorBoardSearch" placeholder="Buscar nombre…" autocomplete="off" style="padding-top:0.6rem;padding-bottom:0.6rem;font-size:0.95rem">
+            </label>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <div class="flex gap-2" role="group" aria-label="Filtrar por distancia">
+                <button type="button" data-honor-distance="" class="filter-toggle active">Todas</button>
+                <button type="button" data-honor-distance="1K" class="filter-toggle">1K</button>
+                <button type="button" data-honor-distance="5K" class="filter-toggle">5K</button>
+            </div>
+            <span class="hidden sm:inline text-gray-600">|</span>
+            <div class="flex gap-2" role="group" aria-label="Filtrar por rama">
+                <button type="button" data-honor-gender="" class="filter-toggle active">Ambas ramas</button>
+                <button type="button" data-honor-gender="fem" class="filter-toggle">Femenil</button>
+                <button type="button" data-honor-gender="var" class="filter-toggle">Varonil</button>
             </div>
         </div>
 
@@ -45,19 +61,27 @@
                     <tr class="border-b border-gray-700">
                         <th class="py-3 px-2 text-left">#</th>
                         <th class="py-3 px-2 text-left">Participante</th>
-                        <th class="py-3 px-2 text-center">Oro</th>
-                        <th class="py-3 px-2 text-center">Plata</th>
-                        <th class="py-3 px-2 text-center">Bronce</th>
-                        <th class="py-3 px-2 text-center">4°</th>
-                        <th class="py-3 px-2 text-center">5°</th>
-                        <th class="py-3 px-2 text-center">6°</th>
+                        <th class="py-3 px-2 text-center" title="Oro">🥇</th>
+                        <th class="py-3 px-2 text-center" title="Plata">🥈</th>
+                        <th class="py-3 px-2 text-center" title="Bronce">🥉</th>
+                        <th class="py-3 px-2 text-center hidden md:table-cell">4°</th>
+                        <th class="py-3 px-2 text-center hidden md:table-cell">5°</th>
+                        <th class="py-3 px-2 text-center hidden md:table-cell">6°</th>
                         <th class="py-3 px-2 text-center">Total</th>
                     </tr>
                 </thead>
                 <tbody id="honorBoardBody"></tbody>
             </table>
         </div>
-        <p class="text-xs text-gray-500">*En caso de empate se ordena por quien tenga más oros, luego platas, bronces y así sucesivamente.</p>
+
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <p class="text-xs text-gray-500">*En caso de empate se ordena por quien tenga más oros, luego platas, bronces y así sucesivamente. Haz clic en un nombre para ver su perfil.</p>
+            <div class="flex items-center gap-2">
+                <button id="honorBoardPrev" type="button" class="pill-button text-sm" aria-label="Página anterior">◀</button>
+                <span id="honorBoardSlideInfo" class="text-sm text-gray-300 min-w-[7rem] text-center">—</span>
+                <button id="honorBoardNext" type="button" class="pill-button text-sm" aria-label="Página siguiente">▶</button>
+            </div>
+        </div>
     </section>
 
     <section class="bg-gray-900/70 border border-gray-800 rounded-xl shadow-lg p-6 space-y-3">

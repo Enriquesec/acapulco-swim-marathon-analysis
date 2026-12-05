@@ -3,3 +3,5 @@
 *.csv
 *.pyc
 *.venv*
+node_modules/
+
