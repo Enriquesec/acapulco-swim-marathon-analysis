@@ -18,13 +18,90 @@ const extractYearFromEvent = (eventString = '') => {
     return match ? match[0] : 'Año N/D';
 };
 
-const editionYearMap = {
-    62: 2021,
-    63: 2022,
-    64: 2024,
-    65: 2024,
-    66: 2025
+const escapeHtml = (value = '') => value
+    .toString()
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+// Catálogo de ediciones. Se llena desde assets/datasets/events.json (única fuente de verdad):
+// para agregar una edición nueva basta con añadirla a ese archivo.
+const editionYearMap = {};
+let editionCatalog = [];
+
+const jsonCache = new Map();
+const fetchJson = (path) => {
+    if (!jsonCache.has(path)) {
+        const request = fetch(path)
+            .then(response => {
+                if (!response.ok) {
+                    throw new Error(`No se pudo cargar ${path} (${response.status})`);
+                }
+                return response.json();
+            })
+            .catch(error => {
+                jsonCache.delete(path);
+                throw error;
+            });
+        jsonCache.set(path, request);
+    }
+    return jsonCache.get(path);
 };
+
+const DATA_PATHS = {
+    events: './assets/datasets/events.json',
+    genders: './assets/datasets/genders.json',
+    results: './assets/datasets/history_results.json',
+    participants: './assets/datasets/participants.json'
+};
+
+let editionCatalogPromise = null;
+const loadEditionCatalog = () => {
+    if (!editionCatalogPromise) {
+        editionCatalogPromise = fetchJson(DATA_PATHS.events)
+            .then(events => {
+                editionCatalog = (Array.isArray(events) ? events : [])
+                    .map(event => {
+                        const match = (event.name || '').match(/id=(\d+)_(\d+)_/i);
+                        return {
+                            ...event,
+                            eventId: match ? match[1] : null,
+                            edition: parseInt(event.edition ?? match?.[2], 10) || null,
+                            year: parseInt(event.year, 10) || null,
+                            status: event.status || 'finalizado'
+                        };
+                    })
+                    .sort((a, b) => (a.edition || 0) - (b.edition || 0));
+                editionCatalog.forEach(event => {
+                    if (event.edition && event.year) editionYearMap[event.edition] = event.year;
+                });
+                return editionCatalog;
+            })
+            .catch(error => {
+                console.warn('No se pudo cargar el catálogo de ediciones:', error);
+                editionCatalogPromise = null;
+                return [];
+            });
+    }
+    return editionCatalogPromise;
+};
+
+let statsRecordsPromise = null;
+const loadStatsRecords = () => {
+    if (!statsRecordsPromise) {
+        statsRecordsPromise = Promise.all([loadEditionCatalog(), fetchJson(DATA_PATHS.results)])
+            .then(([, rawResults]) => rawResults.map(normalizeRecordForStats).filter(Boolean))
+            .catch(error => {
+                statsRecordsPromise = null;
+                throw error;
+            });
+    }
+    return statsRecordsPromise;
+};
+
+const getOrdinalEdition = (edition) => (edition ? `${edition}ª` : '');
 
 const formatShortEventLabel = (edition, year, fallback = 'Evento') => {
     const editionValue = Number.isFinite(edition) ? edition : parseInt(edition, 10);
@@ -86,25 +163,6 @@ const buildEventKey = (eventInfo, fallback = '') => {
 const buildCompetitorKey = (id, name) => {
     if (id) return normalizeText(id);
     return normalizeText(name || '');
-};
-
-const updateSearchIndex = (entry) => {
-    const recordSummary = Array.isArray(entry.records)
-        ? entry.records.map(record => `${record.year} ${record.distance} ${record.category} ${record.time}`).join(' ')
-        : '';
-
-    entry.searchIndex = buildSearchIndex(
-        entry.name,
-        entry.origin,
-        entry.team,
-        entry.bib,
-        entry.gender,
-        entry.ageGroup,
-        entry.participantId,
-        recordSummary
-    );
-
-    return entry;
 };
 
 let ageDistributionChart = null;
@@ -178,92 +236,145 @@ const eventGrowthAnnotationPlugin = {
 };
 
 window.pendingParticipantNavigation = null;
+window.activeRouteParamHandler = null;
+
+const ROUTES = {
+    panorama: 'pages/panorama-general.html',
+    resultados: 'pages/resumen-resultados.html',
+    'cuadro-de-honor': 'pages/cuadro-de-honor.html',
+    acerca: 'pages/acerca-del-proyecto.html',
+    convocatoria: 'pages/convocatoria-oficial.html'
+};
+const DEFAULT_ROUTE = 'panorama';
+const ROUTE_TITLES = {
+    panorama: 'Panorama general',
+    resultados: 'Resultados',
+    'cuadro-de-honor': 'Cuadro de honor',
+    acerca: 'Acerca del proyecto',
+    convocatoria: 'Convocatoria'
+};
+
+const parseRoute = (hash = window.location.hash) => {
+    const cleaned = hash.replace(/^#\/?/, '');
+    const [rawName = '', ...rest] = cleaned.split('/');
+    const name = ROUTES[rawName] ? rawName : DEFAULT_ROUTE;
+    const param = rest.length ? decodeURIComponent(rest.join('/')) : null;
+    return { name, param };
+};
+
+const buildRouteHash = (name, param = null) => `#/${name}${param ? `/${encodeURIComponent(param)}` : ''}`;
+
+const routeFromFile = (targetFile = '') => Object.keys(ROUTES).find(key => ROUTES[key] === targetFile) || DEFAULT_ROUTE;
 
 document.addEventListener('DOMContentLoaded', () => {
-    const links = document.querySelectorAll('nav a[data-target]'); // Selecciona todos los enlaces del nav
+    const links = document.querySelectorAll('[data-route]');
     const navContainer = document.getElementById('navbar-container');
-    const contentDiv = document.getElementById('content'); // Contenedor donde se cargará el contenido
+    const mainNav = navContainer?.querySelector('.main-nav');
+    const navToggle = document.getElementById('navToggle');
+    const contentDiv = document.getElementById('content');
     const contentCache = new Map();
+    let currentRouteName = null;
 
-    const setActiveLink = (targetFile) => {
+    loadEditionCatalog();
+
+    const closeMobileMenu = () => {
+        if (!mainNav || !navToggle) return;
+        mainNav.classList.remove('open');
+        navToggle.setAttribute('aria-expanded', 'false');
+    };
+
+    if (navToggle && mainNav) {
+        navToggle.addEventListener('click', () => {
+            const isOpen = mainNav.classList.toggle('open');
+            navToggle.setAttribute('aria-expanded', String(isOpen));
+        });
+    }
+
+    const setActiveLink = (routeName) => {
         links.forEach(link => {
-            link.classList.remove('active');
-            if (link.getAttribute('data-target') === targetFile) {
-                link.classList.add('active');
+            const isActive = link.getAttribute('data-route') === routeName;
+            link.classList.toggle('active', isActive);
+            if (isActive) {
+                link.setAttribute('aria-current', 'page');
+            } else {
+                link.removeAttribute('aria-current');
             }
         });
     };
 
-    const mountContent = (targetFile, content, afterMount) => {
-        contentDiv.innerHTML = content; // Inserta el contenido en el div
-        initializeCharts(); // Llama a una función para inicializar los gráficos
-        initializeEventListeners(); // Llama a una función para los nuevos listeners
-        initializeSwiper(); // Llama a una función para inicializar el carrusel
-        setActiveLink(targetFile);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        if (typeof afterMount === 'function') {
-            afterMount();
-        }
+    const mountContent = (routeName, content) => {
+        window.activeRouteParamHandler = null;
+        contentDiv.innerHTML = content;
+        currentRouteName = routeName;
+        initializeEventListeners();
+        setActiveLink(routeName);
+        document.title = `${ROUTE_TITLES[routeName] || 'Inicio'} · Maratón Internacional Acapulco`;
+        window.scrollTo({ top: 0, behavior: 'auto' });
     };
 
-    const loadContent = async (targetFile, afterMount) => {
-        if (!targetFile) return;
+    const loadRoute = async ({ name, param }) => {
+        closeMobileMenu();
 
+        if (name === currentRouteName && typeof window.activeRouteParamHandler === 'function') {
+            window.activeRouteParamHandler(param);
+            return;
+        }
+
+        if (name === 'resultados' && param) {
+            window.pendingParticipantNavigation = { key: normalizeText(param), name: '' };
+        }
+
+        const targetFile = ROUTES[name];
         try {
             contentDiv.setAttribute('aria-busy', 'true');
-            contentDiv.innerHTML = '<p class="text-center text-gray-400 py-6">Cargando sección...</p>';
 
-            if (contentCache.has(targetFile)) {
-                mountContent(targetFile, contentCache.get(targetFile), afterMount);
-                return;
+            if (!contentCache.has(targetFile)) {
+                contentDiv.innerHTML = '<p class="text-center text-gray-400 py-16">Cargando sección...</p>';
+                const response = await fetch(`./${targetFile}`);
+                if (!response.ok) {
+                    throw new Error(`Error ${response.status}: No se pudo cargar el contenido.`);
+                }
+                contentCache.set(targetFile, await response.text());
             }
 
-            const response = await fetch(`./${targetFile}`);
-            if (!response.ok) {
-                throw new Error(`Error ${response.status}: No se pudo cargar el contenido.`);
-            }
+            mountContent(name, contentCache.get(targetFile));
 
-            const content = await response.text(); // Convierte la respuesta a texto
-            contentCache.set(targetFile, content);
-            mountContent(targetFile, content, afterMount);
+            if (typeof window.gtag === 'function') {
+                window.gtag('event', 'page_view', {
+                    page_title: ROUTE_TITLES[name],
+                    page_location: window.location.href,
+                    page_path: `/${name}`
+                });
+            }
         } catch (error) {
             console.error(error);
-            contentDiv.innerHTML = `<p class="text-center text-red-400 py-6">${error.message}</p>`;
+            contentDiv.innerHTML = `<p class="text-center text-red-400 py-6">${escapeHtml(error.message)}</p>`;
         } finally {
             contentDiv.removeAttribute('aria-busy');
         }
     };
 
-    window.navigateToSection = loadContent;
-
-    links.forEach(link => {
-        link.addEventListener('click', (event) => {
-            event.preventDefault(); // Evita que el navegador siga el enlace
-            const targetFile = link.getAttribute('data-target'); // Obtén el archivo HTML a cargar
-            loadContent(targetFile);
-        });
-    });
-
-    // Carga el contenido inicial
-    loadContent('pages/panorama-general.html');
-
-    // Efecto de scroll en la barra de navegación
-    window.addEventListener('scroll', () => {
-        if (window.scrollY > 10) {
-            navContainer.querySelector('.main-nav').classList.add('scrolled');
+    // API pública usada por otras secciones (p. ej. enlaces a la convocatoria).
+    window.navigateToSection = (targetFile, param = null) => {
+        const hash = buildRouteHash(routeFromFile(targetFile), param);
+        if (window.location.hash === hash) {
+            loadRoute(parseRoute(hash));
         } else {
-            navContainer.querySelector('.main-nav').classList.remove('scrolled');
+            window.location.hash = hash;
         }
-    });
+    };
 
-    // Delegación de eventos para botones cargados dinámicamente
-    document.addEventListener('click', (event) => {
-        // Comprobar si el clic fue en el botón de "Ver Convocatoria Completa"
-        if (event.target.matches('a[data-target="pages/convocatoria-oficial.html"]')) {
-            event.preventDefault();
-            loadContent('pages/convocatoria-oficial.html');
-        }
+    window.addEventListener('hashchange', () => {
+        // Anclas internas (p. ej. "#content" del enlace para saltar navegación) no son rutas.
+        if (window.location.hash && !window.location.hash.startsWith('#/')) return;
+        loadRoute(parseRoute());
     });
+    loadRoute(parseRoute());
+
+    window.addEventListener('scroll', () => {
+        if (!mainNav) return;
+        mainNav.classList.toggle('scrolled', window.scrollY > 10);
+    }, { passive: true });
 });
 
 const navigateToResultsDetail = (participantKey, participantName = '') => {
@@ -271,638 +382,538 @@ const navigateToResultsDetail = (participantKey, participantName = '') => {
         key: normalizeText(participantKey),
         name: participantName
     };
-
-    if (typeof window.navigateToSection === 'function') {
-        window.navigateToSection('pages/resumen-resultados.html');
-    }
+    window.location.hash = buildRouteHash('resultados', normalizeText(participantKey));
 };
+
+const formatGenderLabel = (value = '') => {
+    const normalized = normalizeText(value);
+    if (normalized.startsWith('fem') || normalized === 'f') return 'Femenil';
+    if (normalized.startsWith('var') || normalized === 'm') return 'Varonil';
+    return 'N/D';
+};
+
+const formatDuration = (minutes) => {
+    if (typeof minutes !== 'number' || Number.isNaN(minutes)) return null;
+    const totalSeconds = Math.round(minutes * 60);
+    const hours = Math.floor(totalSeconds / 3600);
+    const mins = Math.floor((totalSeconds % 3600) / 60);
+    const secs = totalSeconds % 60;
+    const secLabel = secs ? `:${String(secs).padStart(2, '0')}` : '';
+    if (hours > 0) return `${hours} h ${String(mins).padStart(2, '0')}${secLabel} min`;
+    return `${mins}${secLabel} min`;
+};
+
+let participantProgressChartInstance = null;
 
 async function setupResultsPage() {
     const searchInput = document.getElementById('searchInput');
     const resultsContainer = document.getElementById('resultsContainer');
+    if (!searchInput || !resultsContainer) return;
+
+    const searchButton = document.getElementById('searchButton');
+    const searchStatus = document.getElementById('searchStatus');
     const participantDetail = document.getElementById('participantDetail');
     const detailContent = document.getElementById('detailContent');
     const detailName = document.getElementById('detailName');
-    const detailMeta = document.getElementById('detailMeta');
-    const detailOrigin = document.getElementById('detailOrigin');
-    const detailTeam = document.getElementById('detailTeam');
-    const detailDistanceFilter = null;
+    const detailChips = document.getElementById('detailChips');
+    const detailStats = document.getElementById('detailStats');
+    const progressWrapper = document.getElementById('detailProgress');
     const closeDetailButton = document.getElementById('closeParticipantDetail');
+    const shareButton = document.getElementById('shareParticipant');
     const resultsNavigation = document.getElementById('resultsNavigation');
     const prevResultsButton = document.getElementById('prevResults');
     const nextResultsButton = document.getElementById('nextResults');
     const resultsPageIndicator = document.getElementById('resultsPageIndicator');
 
-    const RESULTS_PER_PAGE = 10;
+    const RESULTS_PER_PAGE = 12;
+    const MIN_CHARACTERS = 3;
     let currentPage = 1;
     let currentResults = [];
-    let selectedParticipant = null;
 
-    if (!searchInput || !resultsContainer) return;
-
-    const formatTime = (hours = '0', minutes = '0', seconds = '0') => {
-        const safeHours = String(hours || '0').padStart(2, '0');
-        const safeMinutes = String(minutes || '0').padStart(2, '0');
-        const safeSeconds = String(seconds || '0').padStart(2, '0');
-        return `${safeHours}:${safeMinutes}:${safeSeconds}`;
+    const setStatus = (message) => {
+        if (searchStatus) searchStatus.textContent = message;
     };
 
     const normalizeResult = (result) => {
         const eventInfo = parseEventInfo(result.evento || result.event);
+        const timeMinutes = typeof result.tiempo_minutos === 'number'
+            ? result.tiempo_minutos
+            : parseResultTimeInMinutes(result);
 
         return {
-            year: result.year || eventInfo.year,
-            distance: result.distance || result.distancia || 'Distancia N/D',
+            year: parseInt(result.year || eventInfo.year, 10) || null,
+            distance: normalizeDistanceLabel(result.distance || result.distancia) || 'N/D',
             category: result.category || result.categoria || 'Categoría N/D',
-            time: result.tiempo_label || result.time || formatTime(result.time_hours, result.time_minutes, result.time_seconds),
-            positionCategory: result.position_category || result['lugar_categoría'] || result.lugar_categoria || '—',
-            positionGender: result.lugar_rama || result.position_gender || '—',
-            positionGeneral: result.position_general || result.lugar_general || '—',
-            name: result.name || result.nombre_completo || 'Nombre no disponible',
-            team: result.equipo || 'Sin equipo',
-            origin: result.procedencia || result.estado_estandarizado || 'Procedencia no registrada',
-            event: eventInfo.label,
-            eventId: eventInfo.eventId,
+            timeMinutes,
+            timeLabel: formatDuration(timeMinutes) || result.tiempo_label || '—',
+            positionCategory: result.lugar_categoria ?? result['lugar_categoría'] ?? result.position_category ?? null,
+            positionGender: result.lugar_rama ?? result.position_gender ?? null,
+            positionGeneral: result.lugar_general ?? result.position_general ?? null,
+            name: result.nombre_completo || result.name || 'Nombre no disponible',
+            team: result.equipo || '',
+            origin: result.procedencia || result.estado_estandarizado || '',
             eventEdition: eventInfo.edition,
-            gender: result.gender || result.sexo || '—',
-            ageGroup: Array.isArray(result.edad_categorias)
-                ? (result.edad_categorias.filter(a => a.toLowerCase() !== 'libre').join(', ') || (result.edad || '—'))
-                : (result.edad || '—'),
+            gender: result.sexo || result.gender || '',
+            edad: result.edad,
+            categoria: result.categoria,
             participantId: result.participant_id || result.participantId || null
         };
     };
 
-    const getCategoryRange = (records = []) => {
-        if (!records.length) return null;
-
-        const sortedByYear = [...records].sort((a, b) => {
-            const yearA = parseInt(a.year, 10) || 0;
-            const yearB = parseInt(b.year, 10) || 0;
-            return yearA - yearB;
-        });
-
-        const categories = sortedByYear
-            .map(record => deriveAgeGroup(record))
-            .filter(age => age);
-
-        if (!categories.length) return null;
-
-        const uniqueCategories = Array.from(new Set(categories));
-        return {
-            first: categories[0],
-            last: categories[categories.length - 1],
-            hasRange: uniqueCategories.length > 1
-        };
+    const sortRecordsDesc = (a, b) => {
+        if ((b.eventEdition || 0) !== (a.eventEdition || 0)) return (b.eventEdition || 0) - (a.eventEdition || 0);
+        return (b.year || 0) - (a.year || 0);
     };
 
-    const groupRecordsByEvent = (records = []) => {
-        const eventGroups = new Map();
-
-        records.forEach(record => {
-            const key = record.eventId || record.event || record.year || record.distance;
-            if (!eventGroups.has(key)) {
-                eventGroups.set(key, {
-                    eventId: record.eventId || key,
-                    label: record.event || 'Evento no especificado',
-                    year: parseInt(record.year, 10) || 0,
-                    edition: parseInt(record.eventEdition, 10) || 0,
-                    items: []
-                });
+    const pickMostFrequent = (values) => {
+        const counts = new Map();
+        values.filter(Boolean).forEach(value => counts.set(value, (counts.get(value) || 0) + 1));
+        let best = '';
+        let bestCount = 0;
+        counts.forEach((count, value) => {
+            if (count > bestCount) {
+                best = value;
+                bestCount = count;
             }
-            eventGroups.get(key).items.push(record);
         });
-
-        const sortByEdition = (a, b) => {
-            if (a.edition !== b.edition) return a.edition - b.edition;
-            return a.year - b.year;
-        };
-        return Array.from(eventGroups.values()).sort(sortByEdition);
+        return best;
     };
 
-    const groupResultsByCompetitor = (data) => {
+    const buildCompetitors = (records, catalog) => {
         const groups = new Map();
 
-        data.forEach((result) => {
-            const key = buildCompetitorKey(result.participantId, result.name);
+        records.forEach(record => {
+            const key = buildCompetitorKey(record.participantId, record.name);
+            if (!groups.has(key)) {
+                groups.set(key, { key, participantId: record.participantId, name: record.name, records: [] });
+            }
+            groups.get(key).records.push(record);
+        });
+
+        catalog.forEach(participant => {
+            const key = buildCompetitorKey(participant.participant_id, participant.nombre_completo);
+            if (!key) return;
             if (!groups.has(key)) {
                 groups.set(key, {
                     key,
-                    name: result.name,
-                    origin: result.origin,
-                    team: result.team,
-                    bib: result.bib,
-                    gender: result.gender,
-                    ageGroup: result.ageGroup,
-                    participantId: result.participantId,
+                    participantId: participant.participant_id || null,
+                    name: participant.nombre_completo || 'Participante no identificado',
                     records: []
                 });
             }
-            groups.get(key).records.push(result);
+            groups.get(key).catalog = participant;
         });
 
-        const sortByYearDesc = (a, b) => {
-            const yearA = parseInt(a.year, 10) || 0;
-            const yearB = parseInt(b.year, 10) || 0;
-            return yearB - yearA;
-        };
-
-        return Array.from(groups.values()).map(group => {
-            const sortedRecords = group.records.sort(sortByYearDesc);
-            return updateSearchIndex({
-                ...group,
-                records: sortedRecords
+        return Array.from(groups.values()).map(entry => {
+            entry.records.sort(sortRecordsDesc);
+            const latest = entry.records[0];
+            const catalogOrigin = entry.catalog?.procedencias?.[0] || '';
+            entry.gender = latest?.gender || entry.catalog?.sexo || '';
+            entry.origin = latest?.origin || catalogOrigin;
+            entry.team = latest?.team || '';
+            entry.origins = Array.from(new Set([...entry.records.map(r => r.origin), catalogOrigin].filter(Boolean)));
+            entry.teams = Array.from(new Set(entry.records.map(r => r.team).filter(Boolean)));
+            entry.mainTeam = pickMostFrequent(entry.records.map(r => r.team));
+            entry.years = Array.from(new Set(entry.records.map(r => r.year).filter(Boolean))).sort((a, b) => a - b);
+            entry.distances = Array.from(new Set(entry.records.map(r => r.distance))).sort();
+            entry.bestTimes = {};
+            entry.records.forEach(record => {
+                if (typeof record.timeMinutes !== 'number' || record.timeMinutes <= 0) return;
+                const current = entry.bestTimes[record.distance];
+                if (current === undefined || record.timeMinutes < current) {
+                    entry.bestTimes[record.distance] = record.timeMinutes;
+                }
             });
+            entry.normalizedName = normalizeText(entry.name);
+            entry.searchIndex = buildSearchIndex(entry.name, entry.origins.join(' '), entry.teams.join(' '), entry.participantId);
+            return entry;
         });
     };
 
-    const mergeParticipantsCatalog = (competitors, participantsCatalog = []) => {
-        const competitorMap = new Map(
-            competitors.map(entry => {
-                const entryKey = entry.key || buildCompetitorKey(entry.participantId, entry.name);
-                return [entryKey, { ...entry, key: entryKey }];
-            })
-        );
-
-        participantsCatalog.forEach(participant => {
-            const participantName = participant?.nombre_completo || '';
-            const key = buildCompetitorKey(participant.participant_id, participantName);
-            if (!key) return;
-
-            const participantInfo = {
-                key,
-                name: participantName || 'Participante no identificado',
-                origin: Array.isArray(participant.procedencias) && participant.procedencias.length > 0
-                    ? participant.procedencias[0]
-                    : 'Procedencia no registrada',
-                team: 'Participante registrado',
-                bib: participant.participant_id || 'N/D',
-                gender: participant.sexo || '—',
-                ageGroup: Array.isArray(participant.edad_categorias) && participant.edad_categorias.filter(a => a.toLowerCase() !== 'libre').length > 0
-                    ? participant.edad_categorias.filter(a => a.toLowerCase() !== 'libre').join(', ')
-                    : '—'
-            };
-
-            if (competitorMap.has(key)) {
-                const existing = competitorMap.get(key);
-                if (!existing.origin || existing.origin === 'Procedencia no registrada') {
-                    existing.origin = participantInfo.origin;
-                }
-                if (!existing.team || existing.team === 'Sin equipo') {
-                    existing.team = participantInfo.team;
-                }
-                if (!existing.bib || existing.bib === 'N/D') {
-                    existing.bib = participantInfo.bib;
-                }
-                if (!existing.gender || existing.gender === '—') {
-                    existing.gender = participantInfo.gender;
-                }
-                if (participantInfo.ageGroup && participantInfo.ageGroup !== '—') {
-                    existing.ageGroup = participantInfo.ageGroup;
-                }
-                updateSearchIndex(existing);
-            } else {
-                competitorMap.set(key, updateSearchIndex({
-                    ...participantInfo,
-                    records: [],
-                    participantId: participant.participant_id || null
-                }));
-            }
-        });
-
-        return Array.from(competitorMap.values());
+    const scoreMatch = (entry, term, tokens) => {
+        if (entry.normalizedName === term) return 0;
+        if (entry.normalizedName.startsWith(term)) return 1;
+        if (tokens.every(token => entry.normalizedName.includes(token))) return 2;
+        return 3;
     };
+
+    const renderLoading = () => {
+        resultsContainer.innerHTML = '<p class="col-span-full text-gray-400 py-6">Cargando resultados históricos…</p>';
+    };
+
+    renderLoading();
 
     try {
-        const [rawResults, participantsCatalog] = await Promise.all([
-            fetchJson('./assets/datasets/history_results.json'),
-            fetchJson('./assets/datasets/participants.json').catch(error => {
+        const [rawResults, participantsCatalog, statsRecords] = await Promise.all([
+            loadEditionCatalog().then(() => fetchJson(DATA_PATHS.results)),
+            fetchJson(DATA_PATHS.participants).catch(error => {
                 console.warn('No se pudo cargar participants.json:', error);
                 return [];
-            })
+            }),
+            loadStatsRecords()
         ]);
 
-        const normalizedData = rawResults.map(normalizeResult);
-        const aggregatedData = groupResultsByCompetitor(normalizedData);
-        const combinedData = mergeParticipantsCatalog(aggregatedData, participantsCatalog);
-        const medalistsRanking = rankMedalists(normalizedData);
+        // Si la persona cambió de sección mientras se cargaban los datos, no hacemos nada.
+        if (!document.body.contains(resultsContainer)) return;
+
+        const competitors = buildCompetitors(rawResults.map(normalizeResult), participantsCatalog);
+        const competitorByKey = new Map(competitors.map(entry => [entry.key, entry]));
         const medalLookup = new Map(
-            medalistsRanking.map((entry, index) => [normalizeText(entry.key), {
+            rankMedalists(statsRecords).map((entry, index) => [normalizeText(entry.key), {
                 rank: index + 1,
                 total: entry.total,
                 medals: entry.medals
             }])
         );
 
-        const hideResultsNavigation = () => {
-            if (resultsNavigation) {
-                resultsNavigation.classList.add('hidden');
-            }
-        };
+        const instructions = `Busca entre ${formatNumber(competitors.length)} participantes por nombre, apellido, equipo o estado.`;
+        setStatus(instructions);
+        resultsContainer.innerHTML = '';
 
-        const resetParticipantDetail = () => {
-            selectedParticipant = null;
-            if (participantDetail) {
-                participantDetail.classList.add('hidden');
-            }
-            if (detailName) detailName.textContent = 'Selecciona un participante';
-            if (detailMeta) detailMeta.textContent = 'Aquí verás sus participaciones, posiciones y evolución.';
-            if (detailOrigin) detailOrigin.textContent = 'N/D';
-            if (detailTeam) detailTeam.textContent = 'N/D';
-            if (detailContent) {
-                detailContent.innerHTML = '<p class="text-gray-400">Haz clic en un participante para ver sus resultados desglosados por distancia y filtra sus categorías.</p>';
-            }
-            showResultsList(currentResults.length);
-        };
+        const hideResultsNavigation = () => resultsNavigation?.classList.add('hidden');
 
-        const updateNavigation = (totalItems, totalPages) => {
+        const updateNavigation = (totalItems) => {
             if (!resultsNavigation || !resultsPageIndicator) return;
-
+            const totalPages = Math.ceil(totalItems / RESULTS_PER_PAGE) || 1;
             const shouldShow = totalItems > RESULTS_PER_PAGE;
             resultsNavigation.classList.toggle('hidden', !shouldShow);
-
-            if (shouldShow) {
-                resultsPageIndicator.textContent = `Página ${currentPage} de ${totalPages}`;
-                if (prevResultsButton) {
-                    prevResultsButton.disabled = currentPage === 1;
-                }
-                if (nextResultsButton) {
-                    nextResultsButton.disabled = currentPage === totalPages;
-                }
-            }
+            if (!shouldShow) return;
+            resultsPageIndicator.textContent = `Página ${currentPage} de ${totalPages}`;
+            if (prevResultsButton) prevResultsButton.disabled = currentPage === 1;
+            if (nextResultsButton) nextResultsButton.disabled = currentPage === totalPages;
         };
 
-        const showResultsList = (totalItems = currentResults.length) => {
-            if (resultsContainer) {
-                resultsContainer.classList.remove('hidden');
-            }
-            const totalPages = Math.ceil(totalItems / RESULTS_PER_PAGE) || 1;
-            updateNavigation(totalItems, totalPages);
-        };
+        const renderCard = (entry) => {
+            const medal = medalLookup.get(entry.key);
+            const yearsLabel = entry.years.length ? entry.years.join(' · ') : 'Sin resultados registrados';
+            const distanceBadges = entry.distances
+                .map(distance => {
+                    const best = formatDuration(entry.bestTimes[distance]);
+                    return `<span class="result-badge">${escapeHtml(distance)}${best ? ` · ${escapeHtml(best)}` : ''}</span>`;
+                })
+                .join('');
 
-        const hideResultsList = () => {
-            if (resultsContainer) resultsContainer.classList.add('hidden');
-            if (resultsNavigation) resultsNavigation.classList.add('hidden');
+            return `
+                <a href="${buildRouteHash('resultados', entry.key)}" class="result-card" data-competitor-key="${escapeHtml(entry.key)}">
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <h3 class="text-lg font-bold text-white leading-tight">${escapeHtml(entry.name)}</h3>
+                            <p class="text-xs text-gray-400 mt-1">${escapeHtml(formatGenderLabel(entry.gender))}${entry.origin ? ` · ${escapeHtml(entry.origin)}` : ''}</p>
+                        </div>
+                        <span class="shrink-0 text-xs font-semibold text-green-300 bg-green-500/10 border border-green-500/30 rounded-full px-2 py-1">${entry.records.length} ${entry.records.length === 1 ? 'prueba' : 'pruebas'}</span>
+                    </div>
+                    <p class="text-xs text-gray-400">${escapeHtml(yearsLabel)}</p>
+                    <div class="flex flex-wrap gap-2">
+                        ${distanceBadges}
+                        ${medal ? `<span class="result-badge medal">🏅 ${medal.total} ${medal.total === 1 ? 'medalla' : 'medallas'}</span>` : ''}
+                    </div>
+                </a>
+            `;
         };
 
         const renderResultsPage = () => {
             const totalItems = currentResults.length;
             const totalPages = Math.ceil(totalItems / RESULTS_PER_PAGE) || 1;
-
             currentPage = Math.min(Math.max(currentPage, 1), totalPages);
-
             const start = (currentPage - 1) * RESULTS_PER_PAGE;
-            const paginatedResults = currentResults.slice(start, start + RESULTS_PER_PAGE);
-
-            resultsContainer.innerHTML = paginatedResults.map(result => {
-                return `
-                    <div class="card text-left space-y-4 cursor-pointer hover:border-green-400" data-competitor-key="${result.key}">
-                        <div class="space-y-1">
-                            <p class="text-xs uppercase tracking-wide text-green-400">Competidor</p>
-                            <h3 class="text-2xl font-bold">${result.name}</h3>
-                            <p class="text-sm text-gray-500">Sexo: ${result.gender || 'N/D'}</p>
-                            <p class="text-sm text-gray-500">Participaciones: ${result.records.length}</p>
-                        </div>
-                        ${result.records.length === 0 ? `
-                            <div class="bg-gray-900 rounded-lg p-4 text-sm text-gray-400">
-                                Aún no registramos resultados históricos para este participante.
-                            </div>
-                        ` : ''}
-                    </div>
-                `;
-            }).join('');
-
-            showResultsList(totalItems);
+            resultsContainer.innerHTML = currentResults.slice(start, start + RESULTS_PER_PAGE).map(renderCard).join('');
+            updateNavigation(totalItems);
         };
 
-        const renderResults = (dataToRender) => {
-            currentResults = dataToRender;
-            currentPage = 1;
+        const runSearch = () => {
+            const term = normalizeText(searchInput.value).replace(/\s+/g, ' ');
 
-            if (dataToRender.length === 0) {
-                resultsContainer.innerHTML = '<p class="col-span-full text-gray-400">No se encontraron resultados para tu búsqueda.</p>';
+            if (!term) {
+                currentResults = [];
+                resultsContainer.innerHTML = '';
                 hideResultsNavigation();
+                setStatus(instructions);
                 return;
             }
 
+            if (term.length < MIN_CHARACTERS) {
+                currentResults = [];
+                resultsContainer.innerHTML = '';
+                hideResultsNavigation();
+                setStatus(`Escribe al menos ${MIN_CHARACTERS} caracteres.`);
+                return;
+            }
+
+            const tokens = term.split(' ');
+            currentResults = competitors
+                .filter(entry => tokens.every(token => entry.searchIndex.includes(token)))
+                .map(entry => ({ entry, score: scoreMatch(entry, term, tokens) }))
+                .sort((a, b) => a.score - b.score
+                    || b.entry.records.length - a.entry.records.length
+                    || a.entry.name.localeCompare(b.entry.name, 'es'))
+                .map(item => item.entry);
+            currentPage = 1;
+
+            if (!currentResults.length) {
+                resultsContainer.innerHTML = '<p class="col-span-full text-gray-400 py-6">No encontramos coincidencias. Prueba solo con un apellido o revisa la ortografía.</p>';
+                hideResultsNavigation();
+                setStatus('0 coincidencias');
+                return;
+            }
+
+            setStatus(`${formatNumber(currentResults.length)} ${currentResults.length === 1 ? 'coincidencia' : 'coincidencias'}`);
             renderResultsPage();
         };
 
-        const totalCompetitors = combinedData.length;
-        const minCharacters = 6;
-        const instructionsMessage = `<p class="col-span-full text-gray-400">Ingresa un nombre o apellido para buscar entre ${totalCompetitors.toLocaleString('es-MX')} participantes (ej. \"Lopez\").</p>`;
-        const minLengthMessage = `<p class="col-span-full text-gray-400">Escribe al menos ${minCharacters} caracteres antes de realizar la búsqueda.</p>`;
-        const searchButton = document.getElementById('searchButton');
-        resultsContainer.innerHTML = instructionsMessage;
-        hideResultsNavigation();
-
-        const setSearchButtonState = (term) => {
-            if (!searchButton) return;
-            const isDisabled = term.length < minCharacters;
-            searchButton.disabled = isDisabled;
-            searchButton.classList.toggle('opacity-60', isDisabled);
-            searchButton.classList.toggle('cursor-not-allowed', isDisabled);
-        };
-
-        if (prevResultsButton) {
-            prevResultsButton.addEventListener('click', () => {
-                if (currentPage > 1) {
-                    currentPage -= 1;
-                    renderResultsPage();
-                }
-            });
-        }
-
-        if (nextResultsButton) {
-            nextResultsButton.addEventListener('click', () => {
-                const totalPages = Math.ceil(currentResults.length / RESULTS_PER_PAGE) || 1;
-                if (currentPage < totalPages) {
-                    currentPage += 1;
-                    renderResultsPage();
-                }
-            });
-        }
-
-        const handleSearch = () => {
-            resetParticipantDetail();
-            const normalizedTerm = normalizeText(searchInput.value);
-
-            if (normalizedTerm.length < minCharacters) {
-                resultsContainer.innerHTML = minLengthMessage;
-                hideResultsNavigation();
-                setSearchButtonState(normalizedTerm);
-                return;
-            }
-
-            const filteredResults = combinedData.filter(result =>
-                result.searchIndex && result.searchIndex.includes(normalizedTerm)
-            );
-
-            renderResults(filteredResults);
-            setSearchButtonState(normalizedTerm);
-            showResultsList(filteredResults.length);
-        };
-
-        searchInput.addEventListener('input', (e) => {
-            const normalizedTerm = normalizeText(e.target.value);
-
-            if (!normalizedTerm) {
-                resultsContainer.innerHTML = instructionsMessage;
-                hideResultsNavigation();
-                setSearchButtonState(normalizedTerm);
-                return;
-            }
-
-            if (normalizedTerm.length < minCharacters) {
-                resultsContainer.innerHTML = minLengthMessage;
-                hideResultsNavigation();
-            }
-
-            setSearchButtonState(normalizedTerm);
+        let searchTimer = null;
+        searchInput.addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(runSearch, 200);
         });
-
-        searchInput.addEventListener('keyup', (e) => {
-            if (e.key === 'Enter') {
-                handleSearch();
+        searchInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                clearTimeout(searchTimer);
+                runSearch();
             }
         });
+        searchButton?.addEventListener('click', runSearch);
 
-        if (searchButton) {
-            setSearchButtonState(normalizeText(searchInput.value));
-            searchButton.addEventListener('click', handleSearch);
-        }
+        prevResultsButton?.addEventListener('click', () => {
+            currentPage -= 1;
+            renderResultsPage();
+            resultsContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+        nextResultsButton?.addEventListener('click', () => {
+            currentPage += 1;
+            renderResultsPage();
+            resultsContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
 
-        const renderParticipantDetail = (participant) => {
+        const renderProgressChart = (entry) => {
+            if (!progressWrapper) return;
+            if (participantProgressChartInstance) {
+                participantProgressChartInstance.destroy();
+                participantProgressChartInstance = null;
+            }
+
+            const timedRecords = entry.records.filter(record => typeof record.timeMinutes === 'number' && record.timeMinutes > 0);
+            if (timedRecords.length < 2 || typeof Chart === 'undefined') {
+                progressWrapper.classList.add('hidden');
+                return;
+            }
+            progressWrapper.classList.remove('hidden');
+
+            const editions = Array.from(new Map(
+                timedRecords.map(record => [record.eventEdition || record.year, record])
+            ).values()).sort((a, b) => (a.eventEdition || a.year) - (b.eventEdition || b.year));
+            const labels = editions.map(record => formatShortEventLabel(record.eventEdition, record.year));
+            const colors = { '1K': '#34d399', '5K': '#fbbf24' };
+
+            const datasets = ['1K', '5K']
+                .map(distance => {
+                    const data = editions.map(editionRecord => {
+                        const match = timedRecords.find(record =>
+                            record.distance === distance
+                            && (record.eventEdition || record.year) === (editionRecord.eventEdition || editionRecord.year));
+                        return match ? match.timeMinutes : null;
+                    });
+                    return {
+                        label: distance,
+                        data,
+                        borderColor: colors[distance],
+                        backgroundColor: colors[distance],
+                        pointRadius: 5,
+                        pointHoverRadius: 7,
+                        borderWidth: 2,
+                        spanGaps: true,
+                        tension: 0.25
+                    };
+                })
+                .filter(dataset => dataset.data.some(value => value !== null));
+
+            const canvas = document.getElementById('participantProgressChart');
+            participantProgressChartInstance = new Chart(canvas, {
+                type: 'line',
+                data: { labels, datasets },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
+                    plugins: {
+                        legend: { labels: { color: '#cbd5e1', usePointStyle: true } },
+                        tooltip: {
+                            callbacks: {
+                                label: (context) => `${context.dataset.label}: ${formatDuration(context.parsed.y) || '—'}`
+                            }
+                        }
+                    },
+                    scales: {
+                        x: { ticks: { color: '#9ca3af' }, grid: { color: 'rgba(255,255,255,0.04)' } },
+                        y: {
+                            ticks: { color: '#9ca3af', precision: 0, callback: value => `${value} min` },
+                            grid: { color: 'rgba(255,255,255,0.06)' },
+                            title: { display: true, text: 'Tiempo (menos es mejor)', color: '#6b7280' }
+                        }
+                    }
+                }
+            });
+        };
+
+        const statTile = (label, value, accent = 'text-white') => `
+            <div class="stat-tile">
+                <p class="stat-tile-label">${escapeHtml(label)}</p>
+                <p class="stat-tile-value ${accent}">${escapeHtml(value)}</p>
+            </div>
+        `;
+
+        const renderRecord = (record) => {
+            const place = (value) => (value === null || value === undefined || value === '' ? '—' : `${value}°`);
+            const podium = Number(record.positionCategory) >= 1 && Number(record.positionCategory) <= 3;
+            return `
+                <div class="bg-gray-800/60 rounded-lg p-3 ${podium ? 'ring-1 ring-yellow-400/40' : ''}">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                            <p class="text-base font-semibold text-white">${escapeHtml(formatShortEventLabel(record.eventEdition, record.year, 'Edición N/D'))}${podium ? ' 🏅' : ''}</p>
+                            <p class="text-xs text-gray-400">${escapeHtml(record.category)}</p>
+                        </div>
+                        <p class="text-lg font-bold text-green-400">${escapeHtml(record.timeLabel)}</p>
+                    </div>
+                    <div class="grid grid-cols-3 gap-2 text-center text-xs mt-2">
+                        <div class="bg-gray-900 rounded-md py-2"><p class="text-gray-400">Categoría</p><p class="text-base font-bold">${place(record.positionCategory)}</p></div>
+                        <div class="bg-gray-900 rounded-md py-2"><p class="text-gray-400">Rama</p><p class="text-base font-bold">${place(record.positionGender)}</p></div>
+                        <div class="bg-gray-900 rounded-md py-2"><p class="text-gray-400">General</p><p class="text-base font-bold">${place(record.positionGeneral)}</p></div>
+                    </div>
+                </div>
+            `;
+        };
+
+        const renderParticipantDetail = (entry) => {
             if (!participantDetail || !detailContent) return;
 
-            selectedParticipant = participant;
-            hideResultsList();
+            resultsContainer.classList.add('hidden');
+            hideResultsNavigation();
             participantDetail.classList.remove('hidden');
-            detailName.textContent = participant.name;
+            detailName.textContent = entry.name;
 
-            const originsSet = new Set();
-            const addOrigin = (value) => {
-                if (!value) return;
-                const normalized = value.toString().trim();
-                if (!normalized || normalized.toLowerCase().includes('no registrada')) return;
-                originsSet.add(normalized);
-            };
-
-            addOrigin(participant.origin);
-            participant.records.forEach(record => addOrigin(record.origin));
-            const allOrigins = originsSet.size ? Array.from(originsSet).join(' · ') : 'N/D';
-
-            if (detailOrigin) {
-                detailOrigin.textContent = allOrigins;
-            }
-            if (detailTeam) {
-                detailTeam.textContent = participant.team || 'Sin equipo';
+            const chips = [
+                formatGenderLabel(entry.gender),
+                entry.origins.length ? entry.origins.join(' · ') : null,
+                entry.mainTeam ? `Equipo: ${entry.mainTeam}` : null
+            ].filter(Boolean);
+            if (detailChips) {
+                detailChips.innerHTML = chips.map(chip => `<span class="filter-chip text-xs">${escapeHtml(chip)}</span>`).join('');
             }
 
-            const categoryRange = getCategoryRange(participant.records);
-            const catalogAge = participant.ageGroup && participant.ageGroup !== '—' ? participant.ageGroup : null;
-            const categorySummary = categoryRange?.hasRange
-                ? `${categoryRange.first} → ${categoryRange.last}`
-                : (categoryRange?.first || 'N/D');
+            const medal = medalLookup.get(entry.key);
+            const bestCategoryPlace = entry.records
+                .map(record => Number(record.positionCategory))
+                .filter(value => value > 0)
+                .sort((a, b) => a - b)[0];
 
-            const ageSet = new Set();
-            if (catalogAge) ageSet.add(catalogAge);
-            participant.records.forEach(record => {
-                const age = deriveAgeGroup(record);
-                if (age) ageSet.add(age);
-            });
-            const agesText = ageSet.size ? Array.from(ageSet).join(' · ') : 'N/D';
+            if (detailStats) {
+                detailStats.innerHTML = [
+                    statTile('Ediciones', formatNumber(new Set(entry.records.map(r => r.eventEdition || r.year)).size)),
+                    statTile('Mejor 1K', formatDuration(entry.bestTimes['1K']) || '—', 'text-green-300'),
+                    statTile('Mejor 5K', formatDuration(entry.bestTimes['5K']) || '—', 'text-yellow-300'),
+                    statTile('Mejor lugar (cat.)', bestCategoryPlace ? `${bestCategoryPlace}°` : '—'),
+                    statTile('Cuadro de honor', medal ? `#${formatNumber(medal.rank)} · ${medal.total} med.` : '—', medal ? 'text-yellow-300' : 'text-white')
+                ].join('');
+            }
 
-            const keyForLookup = normalizeText(participant.key || participant.participantId || participant.name);
-            const medalInfo = medalLookup.get(keyForLookup);
-            const medalBadge = medalInfo
-                ? ` · <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-green-500/20 text-green-300 text-xs font-semibold">#${medalInfo.rank} en cuadro de honor · ${medalInfo.total} medallas</span>`
-                : '';
-
-            detailMeta.innerHTML = `Participaciones: ${participant.records.length} · Procedencias: ${allOrigins} · Edades: ${agesText}${medalBadge}`;
-
-            const renderDetailRecords = () => {
-                if (!selectedParticipant) return;
-
-                const mapDetailDistance = (value) => {
-                    const normalized = normalizeDistanceLabel(value);
-                    if (normalized === '6K') return '5K';
-                    if (normalized === '5K' || normalized === '1K') return normalized;
-                    return null;
-                };
-
-                const filtered = selectedParticipant.records;
-
-                const sections = [
-                    { label: '1K', distance: '1K' },
-                    { label: '5K', distance: '5K' }
-                ];
-
-                const buildSection = (section) => {
-                    const sectionRecords = filtered
-                        .filter(record => mapDetailDistance(record.distance) === section.distance)
-                        .sort((a, b) => {
-                            const yearA = parseInt(a.year, 10) || 0;
-                            const yearB = parseInt(b.year, 10) || 0;
-                            if (yearA !== yearB) return yearB - yearA;
-                            const edA = parseInt(a.eventEdition, 10) || 0;
-                            const edB = parseInt(b.eventEdition, 10) || 0;
-                            return edB - edA;
-                        });
-
-                    const recordsContent = sectionRecords.length
-                        ? sectionRecords.map(record => `
-                            <div class="bg-gray-800/60 rounded-lg p-3">
-                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <div>
-                                        <p class="text-base font-semibold">${record.year || 'Año N/D'} · ${record.eventEdition ? `${record.eventEdition}° Maratón Acapulco` : (record.event || 'Edición N/D')}</p>
-                                        <p class="text-xs text-gray-400">Categoría: ${record.category}</p>
-                                    </div>
-                                    <p class="text-lg font-bold text-green-400">${record.time}</p>
-                                </div>
-                                <div class="grid grid-cols-3 gap-2 text-center text-xs mt-2">
-                                    <div class="bg-gray-900 rounded-md py-2">
-                                        <p class="text-gray-400">Cat.</p>
-                                        <p class="text-base font-bold">${record.positionCategory}</p>
-                                    </div>
-                                    <div class="bg-gray-900 rounded-md py-2">
-                                        <p class="text-gray-400">Rama</p>
-                                        <p class="text-base font-bold">${record.positionGender}</p>
-                                    </div>
-                                    <div class="bg-gray-900 rounded-md py-2">
-                                        <p class="text-gray-400">Gral.</p>
-                                        <p class="text-base font-bold">${record.positionGeneral}</p>
-                                    </div>
-                                </div>
-                            </div>
-                        `).join('')
-                        : '<div class="bg-gray-800/40 rounded-lg p-4 text-sm text-gray-500 text-center">Sin participaciones registradas</div>';
-
-                    return `
-                        <div class="bg-gray-900 rounded-xl p-4 border border-gray-800 h-full flex flex-col">
-                            <div class="flex items-center justify-between mb-3">
-                                <p class="text-sm uppercase tracking-wide text-green-400">${section.label}</p>
-                                <p class="text-xs text-gray-400">${sectionRecords.length} participaciones</p>
-                            </div>
-                            <div class="space-y-3 flex-1">${recordsContent}</div>
+            const sections = ['1K', '5K'].map(distance => {
+                const sectionRecords = entry.records.filter(record => record.distance === distance);
+                const body = sectionRecords.length
+                    ? sectionRecords.map(renderRecord).join('')
+                    : '<div class="bg-gray-800/40 rounded-lg p-4 text-sm text-gray-500 text-center">Sin participaciones registradas</div>';
+                return `
+                    <div class="bg-gray-900 rounded-xl p-4 border border-gray-800 h-full flex flex-col">
+                        <div class="flex items-center justify-between mb-3">
+                            <p class="text-sm font-bold uppercase tracking-wide ${distance === '1K' ? 'text-green-400' : 'text-yellow-300'}">${distance}</p>
+                            <p class="text-xs text-gray-400">${sectionRecords.length} ${sectionRecords.length === 1 ? 'participación' : 'participaciones'}</p>
                         </div>
-                    `;
-                };
+                        <div class="space-y-3 flex-1">${body}</div>
+                    </div>
+                `;
+            });
 
-                const primarySections = sections.map(buildSection);
+            detailContent.innerHTML = entry.records.length
+                ? `<div class="grid md:grid-cols-2 gap-4">${sections.join('')}</div>`
+                : '<p class="text-gray-400">Esta persona está registrada, pero aún no tenemos resultados con tiempo para ella.</p>';
 
-                const columnsContent = `<div class="grid md:grid-cols-2 gap-4">${primarySections.join('')}</div>`;
-
-                detailContent.innerHTML = columnsContent || '<p class="text-gray-400">No hay participaciones que coincidan con los filtros seleccionados.</p>';
-            };
-
-            if (closeDetailButton) {
-                closeDetailButton.onclick = resetParticipantDetail;
-            }
-
-            renderDetailRecords();
+            renderProgressChart(entry);
+            participantDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
         };
 
-        const openParticipantFromNavigation = () => {
-            const pending = window.pendingParticipantNavigation;
-            if (!pending || !pending.key) return;
+        const closeParticipantDetail = () => {
+            participantDetail?.classList.add('hidden');
+            resultsContainer.classList.remove('hidden');
+            updateNavigation(currentResults.length);
+            if (participantProgressChartInstance) {
+                participantProgressChartInstance.destroy();
+                participantProgressChartInstance = null;
+            }
+        };
 
-            const normalizedKey = normalizeText(pending.key);
-            const match = combinedData.find(item =>
-                item.key === normalizedKey || normalizeText(item.name) === normalizedKey
-            );
+        const findCompetitor = (param) => {
+            const key = normalizeText(param);
+            return competitorByKey.get(key)
+                || competitors.find(entry => entry.normalizedName === key)
+                || null;
+        };
 
-            const searchTerm = pending.name || match?.name || pending.key;
-            searchInput.value = searchTerm;
-            setSearchButtonState(normalizeText(searchTerm));
-
-            if (match) {
-                renderResults([match]);
-                renderParticipantDetail(match);
+        const handleRouteParam = (param) => {
+            if (!param) {
+                closeParticipantDetail();
+                return;
+            }
+            const entry = findCompetitor(param);
+            if (entry) {
+                if (!searchInput.value) searchInput.value = entry.name;
+                renderParticipantDetail(entry);
             } else {
-                handleSearch();
-                const fallback = combinedData.find(item =>
-                    item.searchIndex && item.searchIndex.includes(normalizedKey)
-                );
-
-                if (fallback) {
-                    renderParticipantDetail(fallback);
-                }
+                closeParticipantDetail();
+                setStatus('No encontramos a esa persona. Intenta buscarla por nombre.');
             }
-
-            window.pendingParticipantNavigation = null;
         };
 
-        resultsContainer.addEventListener('click', (event) => {
-            const card = event.target.closest('[data-competitor-key]');
-            if (!card) return;
-
-            const key = card.getAttribute('data-competitor-key');
-            const participant = combinedData.find(item => item.key === key);
-            if (participant) {
-                renderParticipantDetail(participant);
-            }
+        closeDetailButton?.addEventListener('click', () => {
+            window.location.hash = buildRouteHash('resultados');
         });
 
-        openParticipantFromNavigation();
+        shareButton?.addEventListener('click', async () => {
+            const url = window.location.href;
+            const originalLabel = shareButton.textContent;
+            try {
+                if (navigator.share && window.matchMedia('(pointer: coarse)').matches) {
+                    await navigator.share({ title: document.title, text: detailName.textContent, url });
+                    return;
+                }
+                await navigator.clipboard.writeText(url);
+                shareButton.textContent = '¡Enlace copiado!';
+            } catch (error) {
+                window.prompt('Copia este enlace:', url);
+            }
+            setTimeout(() => { shareButton.textContent = originalLabel; }, 2000);
+        });
+
+        window.activeRouteParamHandler = handleRouteParam;
+
+        const pending = window.pendingParticipantNavigation;
+        window.pendingParticipantNavigation = null;
+        const initialParam = parseRoute().param || pending?.key || null;
+        if (initialParam) {
+            handleRouteParam(initialParam);
+        } else {
+            searchInput.focus({ preventScroll: true });
+        }
     } catch (error) {
-        resultsContainer.innerHTML = '<p class="col-span-full text-red-500">Error al cargar los datos de resultados.</p>';
-        hideResultsNavigation();
-        console.error('Error fetching results data:', error);
+        console.error('Error al cargar resultados:', error);
+        resultsContainer.innerHTML = '<p class="col-span-full text-red-400">Error al cargar los datos de resultados. Recarga la página para intentarlo de nuevo.</p>';
     }
 }
 
 function initializeEventListeners() {
-    // Configurar la página de resultados si los elementos existen
+    // Cada inicializador revisa si los elementos de su sección existen antes de actuar.
     setupResultsPage();
     initializeChronology();
     initializeHonorBoard();
+    initializeEditionsTable();
 }
-
-function initializeCharts() {
-    // El código para inicializar Chart.js que tenías antes va aquí.
-    // Esto asegura que los gráficos se creen cada vez que se carga nuevo contenido.
-}
-
-function initializeSwiper() {
-    const swiperContainer = document.querySelector('.swiper');
-
-    // Si la librería Swiper no se ha cargado todavía, espera un poco y vuelve a intentarlo.
-    if (typeof Swiper === 'undefined') {
-        setTimeout(initializeSwiper, 100); // Reintentar después de 100ms
-        return;
-    }
-
-    if (swiperContainer) {
-        new Swiper(swiperContainer, {
-            // Opciones de Swiper
-            loop: true, // Para que el carrusel sea infinito
-            slidesPerView: 1, // Muestra 1 slide a la vez en móvil
-            spaceBetween: 30, // Espacio entre slides
-            autoplay: { // Configuración de autoplay
-                delay: 3000, // 3 segundos entre cada slide
-                disableOnInteraction: false, // No se detiene si el usuario interactúa
-            },
-            navigation: {
-                nextEl: '.swiper-button-next',
-                prevEl: '.swiper-button-prev',
-            },
-            breakpoints: {
-                // Cuando el ancho de la ventana es >= 768px
-                768: {
-                    slidesPerView: 3, // Muestra 3 slides
-                }
-            }
-        });
-    }
-}
-
-const fetchJson = async (path) => {
-    const response = await fetch(path);
-    if (!response.ok) {
-        throw new Error(`No se pudo cargar ${path} (${response.status})`);
-    }
-    return response.json();
-};
 
 const normalizeDistanceLabel = (value = '') => {
     const cleaned = value.toString().trim().toUpperCase();
@@ -1190,7 +1201,7 @@ const stateKeywords = [
     { name: 'Guerrero', keywords: ['guerrero', 'acapulco', 'chilpancingo', 'taxco'] },
     { name: 'Hidalgo', keywords: ['hidalgo', 'pachuca', 'tula'] },
     { name: 'Jalisco', keywords: ['jalisco', 'guadalajara', 'zapopan', 'puerto vallarta'] },
-    { name: 'Estado de México', keywords: ['estado de mexico', 'edomex', 'toluca', 'metepec', 'nezahualcoyotl', 'ecatepec'] },
+    { name: 'Estado de México', keywords: ['estado de mexico', 'edo de mexico', 'edomex', 'toluca', 'metepec', 'nezahualcoyotl', 'ecatepec', 'coacalco', 'atizapan', 'tlalnepantla', 'naucalpan', 'tepotzotlan', 'lerma', 'teotihuacan', 'tecamac', 'cuautitlan', 'tultitlan', 'texcoco', 'chalco', 'huixquilucan', 'nicolas romero', 'zumpango', 'jaltenco', 'tezoyuca', 'temascalapa', 'coyotepec', 'melchor ocampo'] },
     { name: 'Michoacán', keywords: ['michoacan', 'morelia', 'uruapan'] },
     { name: 'Morelos', keywords: ['morelos', 'cuernavaca', 'cuautla'] },
     { name: 'Nayarit', keywords: ['nayarit', 'tepic', 'bahia de banderas'] },
@@ -1245,12 +1256,25 @@ const stateTileLayout = [
     { code: 'QR', name: 'Quintana Roo', row: 5, col: 10 }
 ];
 
-const resolveStateFromOrigin = (origin = '') => {
-    const normalizedOrigin = normalizeText(origin);
-    if (!normalizedOrigin) return null;
+const stateNameLookup = new Map(stateKeywords.map(state => [normalizeText(state.name), state.name]));
+// Palabras clave ordenadas de la más larga a la más corta para que "nuevo leon" gane sobre "leon"
+// y "baja california sur" sobre "baja california".
+const stateKeywordIndex = stateKeywords
+    .flatMap(state => state.keywords.map(keyword => ({ keyword, name: state.name })))
+    .sort((a, b) => b.keyword.length - a.keyword.length)
+    .map(item => ({ ...item, pattern: new RegExp(`(^|[^a-z])${item.keyword}([^a-z]|$)`) }));
+const stateResolutionCache = new Map();
 
-    const match = stateKeywords.find(state => state.keywords.some(keyword => normalizedOrigin.includes(keyword)));
-    return match?.name || null;
+const resolveStateFromOrigin = (origin = '') => {
+    const normalizedOrigin = normalizeText(origin).replace(/[.,;]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!normalizedOrigin) return null;
+    if (stateResolutionCache.has(normalizedOrigin)) return stateResolutionCache.get(normalizedOrigin);
+
+    const resolved = stateNameLookup.get(normalizedOrigin)
+        || stateKeywordIndex.find(item => item.pattern.test(normalizedOrigin))?.name
+        || null;
+    stateResolutionCache.set(normalizedOrigin, resolved);
+    return resolved;
 };
 
 const aggregateParticipantsByState = (records = []) => {
@@ -2038,15 +2062,15 @@ async function initializeChronology() {
     if (!summaryElement) return;
 
     try {
-        const [events, genders, rawResults] = await Promise.all([
-            fetchJson('./assets/datasets/events.json'),
-            fetchJson('./assets/datasets/genders.json'),
-            fetchJson('./assets/datasets/history_results.json')
+        const [events, genders, normalizedRecords] = await Promise.all([
+            loadEditionCatalog(),
+            fetchJson(DATA_PATHS.genders),
+            loadStatsRecords()
         ]);
 
-        const normalizedRecords = rawResults
-            .map(normalizeRecordForStats)
-            .filter(Boolean);
+        if (!document.body.contains(summaryElement)) return;
+        document.getElementById('dataLoadingNotice')?.classList.add('hidden');
+        renderLiveEditionBanner(events, normalizedRecords);
 
         const updateChronologySummary = (records) => {
             const genderSummary = summarizeGenderCounts(records);
@@ -2126,22 +2150,24 @@ async function initializeChronology() {
         renderStateMap(aggregateParticipantsByState(normalizedRecords));
 
         const uniqueCategories = Array.from(new Set(normalizedRecords.map(record => record.ageGroup))).filter(Boolean).sort();
-        const eventOptions = events.map(event => {
-            const info = parseEventInfo(event.name);
-            return {
-                value: buildEventKey(info, event.name),
-                label: info.label,
-                year: parseInt(info.year, 10) || 0,
-                edition: parseInt(info.edition, 10) || 0
-            };
-        }).sort((a, b) => {
-            if (a.edition !== b.edition) return a.edition - b.edition;
-            if (a.year !== b.year) return a.year - b.year;
-            return a.label.localeCompare(b.label);
+        // Las opciones salen de las ediciones que realmente tienen resultados cargados.
+        const eventOptionMap = new Map();
+        normalizedRecords.forEach(record => {
+            if (eventOptionMap.has(record.eventKey)) return;
+            eventOptionMap.set(record.eventKey, {
+                value: record.eventKey,
+                label: `${getOrdinalEdition(record.edition)} edición · ${record.year || 'Año N/D'}`.trim(),
+                year: parseInt(record.year, 10) || 0,
+                edition: parseInt(record.edition, 10) || 0
+            });
+        });
+        const eventOptions = Array.from(eventOptionMap.values()).sort((a, b) => {
+            if (a.edition !== b.edition) return b.edition - a.edition;
+            return b.year - a.year;
         });
 
         populateSelect('chronologyEventFilter', eventOptions, 'Todos', option => option.value, option => option.label);
-        populateSelect('chronologyGenderFilter', genders, 'Todos', gender => gender.raw, gender => gender.raw);
+        populateSelect('chronologyGenderFilter', genders, 'Todos', gender => gender.raw, gender => formatGenderLabel(gender.raw));
         populateSelect('chronologyCategoryFilter', uniqueCategories, 'Todos', value => value, value => value);
 
         const eventSelect = document.getElementById('chronologyEventFilter');
@@ -2307,7 +2333,11 @@ async function initializeChronology() {
         applyFilters();
     } catch (error) {
         console.error('Error al inicializar cronología:', error);
-        summaryElement.insertAdjacentElement('beforebegin', createEmptyState('No se pudieron cargar los datos de cronología.'));
+        const notice = document.getElementById('dataLoadingNotice');
+        if (notice) {
+            notice.textContent = 'No se pudieron cargar los datos. Recarga la página para intentarlo de nuevo.';
+            notice.classList.add('text-red-400');
+        }
     }
 }
 
@@ -2318,121 +2348,222 @@ async function initializeHonorBoard() {
     const prevButton = document.getElementById('honorBoardPrev');
     const nextButton = document.getElementById('honorBoardNext');
     const slideInfo = document.getElementById('honorBoardSlideInfo');
-
-    tableBody.addEventListener('click', (event) => {
-        const chip = event.target.closest('[data-participant-key]');
-        if (!chip) return;
-
-        const key = chip.getAttribute('data-participant-key');
-        const name = chip.getAttribute('data-participant-name') || chip.textContent;
-        if (key) {
-            navigateToResultsDetail(key, name);
-        }
-    });
+    const searchInput = document.getElementById('honorBoardSearch');
+    const distanceButtons = document.querySelectorAll('[data-honor-distance]');
+    const genderButtons = document.querySelectorAll('[data-honor-gender]');
+    const pageSize = 15;
 
     tableBody.innerHTML = '<tr><td colspan="9" class="py-4 px-2 text-center text-gray-400">Calculando medallero...</td></tr>';
 
     try {
-        const rawResults = await fetchJson('./assets/datasets/history_results.json');
-        const normalizedRecords = rawResults.map(normalizeRecordForStats).filter(Boolean);
-        const rankedMedalists = rankMedalists(normalizedRecords);
+        const normalizedRecords = await loadStatsRecords();
+        if (!document.body.contains(tableBody)) return;
 
-        if (!rankedMedalists.length) {
-            tableBody.innerHTML = '<tr><td colspan="9" class="py-4 px-2 text-center text-gray-400">Aún no hay medallas registradas.</td></tr>';
-            return;
-        }
-
-        const totalMedals = rankedMedalists.reduce((sum, athlete) => sum + athlete.total, 0);
-
-        setTextContent('honorBoardAthletes', formatNumber(rankedMedalists.length));
-        setTextContent('honorBoardTotalMedals', formatNumber(totalMedals));
-
-        const pageSize = 10;
-        const totalSlides = Math.ceil(rankedMedalists.length / pageSize);
+        let activeDistance = '';
+        let activeGender = '';
         let currentSlide = 0;
+        let rankedMedalists = [];
+        let visibleMedalists = [];
 
-        const updateButtons = () => {
-            if (prevButton) {
-                prevButton.disabled = currentSlide === 0;
-                prevButton.classList.toggle('opacity-50', currentSlide === 0);
-                prevButton.classList.toggle('cursor-not-allowed', currentSlide === 0);
-            }
-
-            if (nextButton) {
-                nextButton.disabled = currentSlide >= totalSlides - 1;
-                nextButton.classList.toggle('opacity-50', currentSlide >= totalSlides - 1);
-                nextButton.classList.toggle('cursor-not-allowed', currentSlide >= totalSlides - 1);
-            }
+        const recompute = () => {
+            const filtered = normalizedRecords.filter(record =>
+                (!activeDistance || record.distance === activeDistance)
+                && (!activeGender || normalizeText(record.gender).startsWith(activeGender)));
+            rankedMedalists = rankMedalists(filtered).map((athlete, index) => ({
+                ...athlete,
+                rank: index + 1,
+                searchName: normalizeText(athlete.name)
+            }));
+            const totalMedals = rankedMedalists.reduce((sum, athlete) => sum + athlete.total, 0);
+            setTextContent('honorBoardAthletes', formatNumber(rankedMedalists.length));
+            setTextContent('honorBoardTotalMedals', formatNumber(totalMedals));
+            setTextContent('honorBoardGolds', formatNumber(rankedMedalists.reduce((sum, athlete) => sum + athlete.medals[0], 0)));
         };
+
+        const applySearch = () => {
+            const term = normalizeText(searchInput?.value || '');
+            const tokens = term.split(/\s+/).filter(Boolean);
+            visibleMedalists = tokens.length
+                ? rankedMedalists.filter(athlete => tokens.every(token => athlete.searchName.includes(token)))
+                : rankedMedalists;
+            currentSlide = 0;
+            renderSlide();
+        };
+
+        const updateButtons = (totalSlides) => {
+            [[prevButton, currentSlide === 0], [nextButton, currentSlide >= totalSlides - 1]].forEach(([button, disabled]) => {
+                if (!button) return;
+                button.disabled = disabled;
+                button.classList.toggle('opacity-50', disabled);
+                button.classList.toggle('cursor-not-allowed', disabled);
+            });
+        };
+
+        const medalCell = (value, className, extraClass = '') => `<td class="py-3 px-2 text-center ${extraClass} ${value ? className : 'text-gray-600'}">${value ? formatNumber(value) : '·'}</td>`;
 
         const renderSlide = () => {
+            const totalSlides = Math.max(1, Math.ceil(visibleMedalists.length / pageSize));
+            currentSlide = Math.min(currentSlide, totalSlides - 1);
             const startIndex = currentSlide * pageSize;
-            const currentMedalists = rankedMedalists.slice(startIndex, startIndex + pageSize);
+            const currentMedalists = visibleMedalists.slice(startIndex, startIndex + pageSize);
 
-            const rows = currentMedalists.map((athlete, index) => {
-                const [gold, silver, bronze, fourth, fifth, sixth] = athlete.medals;
-                const position = startIndex + index + 1;
-                const highlight = position <= 3 ? 'bg-gray-900/40' : '';
-
-                return `
-                    <tr class="border-b border-gray-800 ${highlight}">
-                        <td class="py-3 px-2 text-sm text-gray-400">${position}</td>
-                        <td class="py-3 px-2">
-                            <div class="space-y-1">
-                                <button
-                                    type="button"
-                                    class="px-3 py-2 rounded-full bg-gray-800 border border-gray-700 hover:border-green-400 transition text-white"
-                                    data-participant-key="${athlete.key}"
-                                    data-participant-name="${athlete.name}"
-                                >
-                                    ${athlete.name}
-                                </button>
-                                <p class="text-xs text-gray-400">${athlete.origin || 'Procedencia no registrada'}</p>
-                            </div>
-                        </td>
-                        <td class="py-3 px-2 text-center text-yellow-300 font-semibold">${formatNumber(gold)}</td>
-                        <td class="py-3 px-2 text-center text-gray-200">${formatNumber(silver)}</td>
-                        <td class="py-3 px-2 text-center text-orange-300">${formatNumber(bronze)}</td>
-                        <td class="py-3 px-2 text-center">${formatNumber(fourth)}</td>
-                        <td class="py-3 px-2 text-center">${formatNumber(fifth)}</td>
-                        <td class="py-3 px-2 text-center">${formatNumber(sixth)}</td>
-                        <td class="py-3 px-2 text-center font-semibold text-green-400">${formatNumber(athlete.total)}</td>
-                    </tr>
-                `;
-            }).join('');
-
-            tableBody.innerHTML = rows;
-
-            if (slideInfo) {
-                const startDisplay = startIndex + 1;
-                const endDisplay = Math.min(startIndex + currentMedalists.length, rankedMedalists.length);
-                slideInfo.textContent = `Mostrando ${startDisplay}-${endDisplay} de ${formatNumber(rankedMedalists.length)} medallistas`;
+            if (!currentMedalists.length) {
+                tableBody.innerHTML = '<tr><td colspan="9" class="py-6 px-2 text-center text-gray-400">No hay medallistas que coincidan.</td></tr>';
+            } else {
+                tableBody.innerHTML = currentMedalists.map(athlete => {
+                    const [gold, silver, bronze, fourth, fifth, sixth] = athlete.medals;
+                    const rankBadge = athlete.rank <= 3
+                        ? `<span class="rank-badge rank-${athlete.rank}">${athlete.rank}</span>`
+                        : `<span class="text-gray-400">${athlete.rank}</span>`;
+                    return `
+                        <tr class="border-b border-gray-800 hover:bg-gray-900/40">
+                            <td class="py-3 px-2 text-sm">${rankBadge}</td>
+                            <td class="py-3 px-2">
+                                <a href="${buildRouteHash('resultados', normalizeText(athlete.key))}" class="font-semibold text-white hover:text-green-300 underline-offset-4 hover:underline">${escapeHtml(athlete.name)}</a>
+                                <p class="text-xs text-gray-500">${escapeHtml(athlete.origin || 'Procedencia no registrada')}</p>
+                            </td>
+                            ${medalCell(gold, 'text-yellow-300 font-semibold')}
+                            ${medalCell(silver, 'text-gray-200')}
+                            ${medalCell(bronze, 'text-orange-300')}
+                            ${medalCell(fourth, 'text-gray-300', 'hidden md:table-cell')}
+                            ${medalCell(fifth, 'text-gray-300', 'hidden md:table-cell')}
+                            ${medalCell(sixth, 'text-gray-300', 'hidden md:table-cell')}
+                            <td class="py-3 px-2 text-center font-semibold text-green-400">${formatNumber(athlete.total)}</td>
+                        </tr>
+                    `;
+                }).join('');
             }
 
-            updateButtons();
+            if (slideInfo) {
+                slideInfo.textContent = visibleMedalists.length
+                    ? `${startIndex + 1}–${Math.min(startIndex + currentMedalists.length, visibleMedalists.length)} de ${formatNumber(visibleMedalists.length)}`
+                    : '0 resultados';
+            }
+            updateButtons(totalSlides);
         };
 
-        if (prevButton) {
-            prevButton.addEventListener('click', () => {
-                if (currentSlide > 0) {
-                    currentSlide -= 1;
-                    renderSlide();
-                }
+        const bindToggle = (buttons, attribute, onChange) => {
+            buttons.forEach(button => {
+                button.addEventListener('click', () => {
+                    buttons.forEach(other => other.classList.toggle('active', other === button));
+                    onChange(button.getAttribute(attribute));
+                    recompute();
+                    applySearch();
+                });
             });
-        }
+        };
 
-        if (nextButton) {
-            nextButton.addEventListener('click', () => {
-                if (currentSlide < totalSlides - 1) {
-                    currentSlide += 1;
-                    renderSlide();
-                }
-            });
-        }
+        bindToggle(distanceButtons, 'data-honor-distance', value => { activeDistance = value; });
+        bindToggle(genderButtons, 'data-honor-gender', value => { activeGender = value; });
 
-        renderSlide();
+        let searchTimer = null;
+        searchInput?.addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(applySearch, 150);
+        });
+
+        prevButton?.addEventListener('click', () => {
+            if (currentSlide > 0) {
+                currentSlide -= 1;
+                renderSlide();
+            }
+        });
+        nextButton?.addEventListener('click', () => {
+            currentSlide += 1;
+            renderSlide();
+        });
+
+        recompute();
+        applySearch();
     } catch (error) {
         console.error('Error al construir medallero:', error);
-        tableBody.innerHTML = '<tr><td colspan="9" class="py-4 px-2 text-center text-red-500">No se pudo cargar el medallero.</td></tr>';
+        tableBody.innerHTML = '<tr><td colspan="9" class="py-4 px-2 text-center text-red-400">No se pudo cargar el medallero.</td></tr>';
+    }
+}
+
+const describeEditionStatus = (event, hasResults) => {
+    if (event.status === 'en_curso') return hasResults ? 'Resultados preliminares' : 'En curso';
+    if (event.status === 'proxima') return 'Próxima';
+    if (event.status === 'cancelada') return 'Cancelada';
+    return hasResults ? 'Con resultados' : 'Sin datos';
+};
+
+function renderLiveEditionBanner(events = [], records = []) {
+    const banner = document.getElementById('liveEditionBanner');
+    if (!banner) return;
+
+    const live = [...events].reverse().find(event => event.status === 'en_curso' || event.status === 'proxima');
+    if (!live) {
+        banner.classList.add('hidden');
+        return;
+    }
+
+    const participants = new Set(records.filter(record => record.edition === live.edition).map(record => record.participantKey));
+    const hasResults = participants.size > 0;
+    const title = live.status === 'proxima'
+        ? `Próximamente: ${getOrdinalEdition(live.edition)} edición`
+        : `Hoy se nada la ${getOrdinalEdition(live.edition)} edición`;
+    const detail = hasResults
+        ? `Ya hay ${formatNumber(participants.size)} participantes con resultados de esta edición. Busca tu tiempo y compáralo con tu historial.`
+        : 'En cuanto se publiquen los resultados oficiales los agregaremos aquí junto con tu historial de ediciones anteriores.';
+
+    banner.innerHTML = `
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div class="flex items-start gap-3">
+                <span class="live-dot mt-2" aria-hidden="true"></span>
+                <div>
+                    <p class="eyebrow">${escapeHtml(live.dates || String(live.year || ''))} · Playa Caleta, Acapulco</p>
+                    <p class="text-xl md:text-2xl font-extrabold text-white">${escapeHtml(title)}</p>
+                    <p class="muted text-sm">${escapeHtml(detail)}</p>
+                </div>
+            </div>
+            <a href="${buildRouteHash('resultados')}" class="cta-button shrink-0">${hasResults ? 'Buscar mi resultado' : 'Ver mi historial'}</a>
+        </div>
+    `;
+    banner.classList.remove('hidden');
+}
+
+async function initializeEditionsTable() {
+    const tableBody = document.getElementById('editionsTableBody');
+    if (!tableBody) return;
+
+    const events = await loadEditionCatalog();
+    if (!document.body.contains(tableBody)) return;
+
+    if (!events.length) {
+        tableBody.innerHTML = '<tr><td colspan="4" class="py-2 px-3 text-gray-500">No se pudo cargar el catálogo de ediciones.</td></tr>';
+        return;
+    }
+
+    const renderRows = (participantsByEdition = null) => {
+        tableBody.innerHTML = [...events].reverse().map(event => {
+            const count = participantsByEdition?.get(event.edition) || 0;
+            const status = describeEditionStatus(event, count > 0);
+            const statusClass = event.status === 'en_curso' ? 'text-green-300' : 'text-gray-400';
+            return `
+                <tr>
+                    <td class="py-2 px-3 font-semibold text-white">${escapeHtml(getOrdinalEdition(event.edition))}</td>
+                    <td class="py-2 px-3">${escapeHtml(event.dates || String(event.year || ''))}${event.note ? `<p class="text-xs text-gray-500">${escapeHtml(event.note)}</p>` : ''}</td>
+                    <td class="py-2 px-3 text-right">${participantsByEdition ? (count ? formatNumber(count) : '—') : '…'}</td>
+                    <td class="py-2 px-3 ${statusClass}">${escapeHtml(status)}</td>
+                </tr>
+            `;
+        }).join('');
+    };
+
+    renderRows();
+
+    try {
+        const records = await loadStatsRecords();
+        if (!document.body.contains(tableBody)) return;
+        const byEdition = new Map();
+        records.forEach(record => {
+            if (!record.edition) return;
+            if (!byEdition.has(record.edition)) byEdition.set(record.edition, new Set());
+            byEdition.get(record.edition).add(record.participantKey);
+        });
+        renderRows(new Map(Array.from(byEdition.entries()).map(([edition, set]) => [edition, set.size])));
+    } catch (error) {
+        console.warn('No se pudieron contar participantes por edición:', error);
     }
 }
