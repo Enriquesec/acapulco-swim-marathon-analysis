@@ -548,9 +548,9 @@ async function setupResultsPage() {
 
     const normalizeResult = (result) => {
         const eventInfo = parseEventInfo(result.evento || result.event);
-        const timeMinutes = typeof result.tiempo_minutos === 'number'
+        const timeMinutes = toDisplayMinutes(typeof result.tiempo_minutos === 'number'
             ? result.tiempo_minutos
-            : parseResultTimeInMinutes(result);
+            : parseResultTimeInMinutes(result));
 
         return {
             year: parseInt(result.year || eventInfo.year, 10) || null,
@@ -1463,6 +1463,14 @@ const buildParticipantKey = (recordOrId, fallbackName = '') => {
     );
 };
 
+// Las ediciones 2021–2025 solo tienen el tiempo en minutos. Para que todas se vean y comparen igual,
+// los tiempos con segundos (2026 en adelante) se muestran redondeados al minuto (22:43 → 23 min).
+// Los datos conservan los segundos: cambia esto a false para volver a mostrarlos.
+const ROUND_TIMES_TO_MINUTES = true;
+const toDisplayMinutes = (minutes) => (
+    ROUND_TIMES_TO_MINUTES && typeof minutes === 'number' && Number.isFinite(minutes) ? Math.round(minutes) : minutes
+);
+
 const parseResultTimeInMinutes = (record) => {
     if (record.time && typeof record.time === 'string') {
         const parts = record.time.split(':').map(part => parseInt(part, 10));
@@ -1533,7 +1541,7 @@ const normalizeRecordForStats = (record) => {
         category,
         event: eventInfo.label,
         eventKey: buildEventKey(eventInfo, eventName),
-        timeMinutes: parseResultTimeInMinutes(record),
+        timeMinutes: toDisplayMinutes(parseResultTimeInMinutes(record)),
         year: eventInfo.year,
         edition: parseInt(eventInfo.edition, 10) || null,
         origin,
