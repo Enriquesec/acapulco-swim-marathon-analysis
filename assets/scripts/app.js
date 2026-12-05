@@ -42,6 +42,12 @@ const ASSET_VERSION = (() => {
 })();
 const withVersion = (path) => (ASSET_VERSION ? `${path}${path.includes('?') ? '&' : '?'}v=${encodeURIComponent(ASSET_VERSION)}` : path);
 
+// Estadísticas de uso en Google Analytics. Solo se envían conteos: nunca nombres ni lo que la persona
+// escribe en el buscador (las políticas de Analytics prohíben datos personales).
+const trackEvent = (name, params = {}) => {
+    if (typeof window.gtag === 'function') window.gtag('event', name, params);
+};
+
 const jsonCache = new Map();
 const fetchJson = (path) => {
     if (!jsonCache.has(path)) {
@@ -749,6 +755,19 @@ async function setupResultsPage() {
             updateNavigation(totalItems);
         };
 
+        // Cuenta una búsqueda cuando la persona deja de escribir 1.5 s (no cada letra); solo el número
+        // de coincidencias, nunca el texto buscado.
+        let searchTrackTimer = null;
+        let lastTrackedTerm = '';
+        const trackSearch = (term, count) => {
+            clearTimeout(searchTrackTimer);
+            searchTrackTimer = setTimeout(() => {
+                if (term === lastTrackedTerm) return;
+                lastTrackedTerm = term;
+                trackEvent('search', { results_count: count, encontrado: count > 0 ? 'si' : 'no' });
+            }, 1500);
+        };
+
         const runSearch = () => {
             const term = normalizeText(searchInput.value).replace(/\s+/g, ' ');
 
@@ -789,11 +808,13 @@ async function setupResultsPage() {
                 resultsContainer.innerHTML = '<p class="col-span-full text-gray-400 py-6">No encontramos coincidencias. Prueba solo con un apellido o revisa la ortografía.</p>';
                 hideResultsNavigation();
                 setStatus('0 coincidencias');
+                trackSearch(term, 0);
                 return;
             }
 
             setStatus(`${formatNumber(currentResults.length)} ${currentResults.length === 1 ? 'coincidencia' : 'coincidencias'}`);
             renderResultsPage();
+            trackSearch(term, currentResults.length);
         };
 
         let searchTimer = null;
@@ -1003,6 +1024,7 @@ async function setupResultsPage() {
         const renderParticipantDetail = (entry) => {
             if (!participantDetail || !detailContent) return;
             enrichEntry(entry);
+            if (activeEntry !== entry) trackEvent('ver_perfil', { ediciones: entry.editionCount });
             activeEntry = entry;
 
             resultsContainer.classList.add('hidden');
@@ -1216,13 +1238,11 @@ async function setupResultsPage() {
         };
 
         const trackShare = (method) => {
-            if (typeof window.gtag === 'function') {
-                window.gtag('event', 'share', {
-                    method,
-                    content_type: shareState.content === 'career' ? 'historial' : 'resultado',
-                    item_id: `${shareState.format}-${shareState.theme}`
-                });
-            }
+            trackEvent('share', {
+                method,
+                content_type: shareState.content === 'career' ? 'historial' : 'resultado',
+                item_id: `${shareState.format}-${shareState.theme}`
+            });
         };
 
         const downloadBlob = (blob, fileName) => {
@@ -1295,7 +1315,10 @@ async function setupResultsPage() {
                 await navigator.share({ files: [file], title: 'Maratón Internacional Acapulco', text: getShareText() });
                 trackShare('compartir');
             } catch (error) {
-                if (error?.name !== 'AbortError') downloadBlob(blob, getShareFileName());
+                if (error?.name !== 'AbortError') {
+                    downloadBlob(blob, getShareFileName());
+                    trackShare('descarga');
+                }
             }
         });
 
@@ -1308,6 +1331,7 @@ async function setupResultsPage() {
             } catch (error) {
                 window.prompt('Copia este texto:', getShareText());
             }
+            trackShare('copiar_texto');
             setTimeout(() => { button.textContent = original; }, 2000);
         });
 
