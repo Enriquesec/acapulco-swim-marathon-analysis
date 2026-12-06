@@ -31,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATASETS = ROOT / 'assets' / 'datasets'
 
-ROW = re.compile(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d{1,2}:\d{2}(?::\d{2})?)\s+(\S.*?)\s*$')
+ROW = re.compile(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)\s+(\S.*?)\s*$')
 SECTION = re.compile(r'^(\dK)\s+(VARONIL|FEMENIL|ATLETAS ESPECIALES)$')
 EXPLICIT_GENDER = re.compile(r'\b(VARONIL|FEMENIL)\b')
 CATEGORY = re.compile(r'^\dK\s')
@@ -81,9 +81,10 @@ def clean_team(raw):
 
 
 def parse_time(value):
-    parts = [int(p) for p in value.split(':')]
-    hours, minutes, seconds = (parts if len(parts) == 3 else [0, *parts])
-    return hours, minutes, seconds
+    """Acepta mm:ss, h:mm:ss y décimas (los resultados oficiales traen p. ej. 22:36.8); redondea al segundo."""
+    parts = value.split(':')
+    total = round(float(parts[-1])) + int(parts[-2]) * 60 + (int(parts[-3]) * 3600 if len(parts) == 3 else 0)
+    return total // 3600, total // 60 % 60, total % 60
 
 
 def parse_pdf(pdf_path):

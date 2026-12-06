@@ -489,14 +489,15 @@ const getInitials = (name = '') => {
     return `${words[0][0]}${second ? second[0] : ''}`.toUpperCase();
 };
 
-const getEditionMeta = (edition, year) => {
+// Una edición en curso puede tener distancias ya oficiales (events.json: "official_distances").
+const getEditionMeta = (edition, year, distance = null) => {
     const meta = editionCatalog.find(event => event.edition === edition) || {};
     return {
         edition,
         label: edition ? `${getOrdinalEdition(edition)} edición` : `Edición ${year || ''}`.trim(),
         dates: meta.dates || (year ? String(year) : ''),
         year: meta.year || year || null,
-        preliminary: meta.status === 'en_curso'
+        preliminary: meta.status === 'en_curso' && !(distance && (meta.official_distances || []).includes(distance))
     };
 };
 
@@ -976,7 +977,7 @@ async function setupResultsPage() {
 
         const renderActivity = (record, index) => {
             const places = getRecordPlaces(record);
-            const meta = getEditionMeta(record.eventEdition, record.year);
+            const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
             const time = splitTime(record.timeMinutes);
             const medal = places.category && places.category.place <= 3 ? places.category.place : null;
 
@@ -1113,7 +1114,7 @@ async function setupResultsPage() {
 
         const buildResultCardData = (entry, record) => {
             const places = getRecordPlaces(record);
-            const meta = getEditionMeta(record.eventEdition, record.year);
+            const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
             const medal = places.category && places.category.place <= 3 ? places.category.place : null;
             let badge = null;
             if (record.isPR) badge = 'MEJOR MARCA PERSONAL';
@@ -1177,7 +1178,7 @@ async function setupResultsPage() {
                 return {
                     distance,
                     items: valid.map(record => {
-                        const meta = getEditionMeta(record.eventEdition, record.year);
+                        const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
                         return {
                             label: getOrdinalEdition(record.eventEdition) || String(record.year || ''),
                             sublabel: String(meta.year || record.year || ''),
@@ -1236,7 +1237,7 @@ async function setupResultsPage() {
             const record = getShareRecord();
             const url = window.location.href;
             if (record) {
-                const meta = getEditionMeta(record.eventEdition, record.year);
+                const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
                 return `Nadé ${record.distance} en ${formatDuration(record.timeMinutes) || '—'} en la ${meta.label} del Maratón Internacional Acapulco 🌊 #MaratónAcapulco ${url}`;
             }
             return `Mi historia en el Maratón Internacional Acapulco: ${activeEntry.editionCount} ediciones y ${activeEntry.totalKm} km nadados 🌊 #MaratónAcapulco ${url}`;
@@ -1279,7 +1280,7 @@ async function setupResultsPage() {
                 shareContentSelect.innerHTML = [
                     '<option value="career">Mi historial completo</option>',
                     ...activeEntry.records.map((record, index) => {
-                        const meta = getEditionMeta(record.eventEdition, record.year);
+                        const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
                         return `<option value="${index}">${escapeHtml(`${meta.label} · ${record.distance} · ${formatDuration(record.timeMinutes) || '—'}`)}</option>`;
                     })
                 ].join('');
@@ -3038,7 +3039,10 @@ async function initializeHonorBoard() {
 }
 
 const describeEditionStatus = (event, hasResults) => {
-    if (event.status === 'en_curso') return hasResults ? 'Resultados preliminares' : 'En curso';
+    if (event.status === 'en_curso') {
+        if (!hasResults) return 'En curso';
+        return (event.official_distances || []).length ? `${event.official_distances.join(' y ')} oficial · faltan distancias` : 'Resultados preliminares';
+    }
     if (event.status === 'proxima') return 'Próxima';
     if (event.status === 'cancelada') return 'Cancelada';
     return hasResults ? 'Con resultados' : 'Sin datos';
@@ -3061,8 +3065,10 @@ function renderLiveEditionBanner(events = [], records = []) {
     const title = live.status === 'proxima'
         ? `Próximamente: ${getOrdinalEdition(live.edition)} edición`
         : `Hoy se nada la ${getOrdinalEdition(live.edition)} edición`;
+    const official = live.official_distances || [];
+    const resultsKind = liveDistances.every(distance => official.includes(distance)) ? 'oficiales' : 'preliminares';
     const detail = hasResults
-        ? `Ya están los resultados preliminares del ${liveDistances.join(' y ')}: ${formatNumber(participants.size)} nadadores. Busca tu tiempo y compáralo con tu historial.`
+        ? `Ya están los resultados ${resultsKind} del ${liveDistances.join(' y ')}: ${formatNumber(participants.size)} nadadores. Busca tu tiempo y compáralo con tu historial.`
         : 'En cuanto se publiquen los resultados oficiales los agregaremos aquí junto con tu historial de ediciones anteriores.';
 
     banner.innerHTML = `
