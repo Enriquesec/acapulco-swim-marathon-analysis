@@ -3091,7 +3091,8 @@ function renderLiveEditionBanner(events = [], records = []) {
     const banner = document.getElementById('liveEditionBanner');
     if (!banner) return;
 
-    const live = [...events].reverse().find(event => event.status === 'en_curso' || event.status === 'proxima');
+    // "banner": true en events.json mantiene el aviso unos días después de oficializar los resultados.
+    const live = [...events].reverse().find(event => event.status === 'en_curso' || event.status === 'proxima' || event.banner);
     if (!live) {
         banner.classList.add('hidden');
         return;
@@ -3103,8 +3104,10 @@ function renderLiveEditionBanner(events = [], records = []) {
     const hasResults = participants.size > 0;
     const title = live.status === 'proxima'
         ? `Próximamente: ${getOrdinalEdition(live.edition)} edición`
-        : `Hoy se nada la ${getOrdinalEdition(live.edition)} edición`;
-    const official = live.official_distances || [];
+        : live.status === 'en_curso'
+            ? `Hoy se nada la ${getOrdinalEdition(live.edition)} edición`
+            : `Resultados oficiales de la ${getOrdinalEdition(live.edition)} edición`;
+    const official = live.status === 'en_curso' ? (live.official_distances || []) : liveDistances;
     const officialDistances = liveDistances.filter(distance => official.includes(distance));
     const preliminaryDistances = liveDistances.filter(distance => !official.includes(distance));
     const resultsParts = [
