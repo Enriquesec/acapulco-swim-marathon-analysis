@@ -41,10 +41,8 @@
     "edition": 67,
     "year": 2026,
     "dates": "Dic 5–6, 2026",
-    "status": "en_curso",
-    "official_distances": [
-      "1K"
-    ],
-    "note": "Resultados oficiales del 1K y preliminares del 5K; el 5K puede cambiar cuando se publiquen los oficiales"
+    "status": "finalizado",
+    "note": "Resultados oficiales del 1K y 5K",
+    "banner": true
   }
 ]
