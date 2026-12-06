@@ -1317,7 +1317,8 @@ footer {
     background: #020617;
 }
 
-.share-preview canvas {
+.share-preview canvas,
+.share-preview img {
     display: block;
     width: auto;
     height: auto;
@@ -1336,6 +1337,28 @@ footer {
         linear-gradient(-45deg, transparent 75%, #475569 75%);
     background-size: 24px 24px;
     background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+}
+
+/* .cta-button y similares fijan display; dentro del diálogo "hidden" debe ganar. */
+.share-dialog .hidden {
+    display: none;
+}
+
+.share-inapp {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    border-radius: 12px;
+    border: 1px solid rgba(250, 204, 21, 0.4);
+    background: rgba(250, 204, 21, 0.08);
+    color: #e2e8f0;
+    font-size: 0.85rem;
+    line-height: 1.4;
+}
+
+.share-inapp .pill-button {
+    align-self: flex-start;
 }
 
 .share-controls {
@@ -1392,7 +1415,8 @@ footer {
         gap: 1rem;
     }
 
-    .share-preview canvas {
+    .share-preview canvas,
+    .share-preview img {
         max-height: 44vh;
     }
 
@@ -1428,4 +1452,9 @@ footer {
     .activity-share span {
         display: none;
     }
+}
+
+.share-inapp.flash {
+    border-color: #facc15;
+    box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.35);
 }

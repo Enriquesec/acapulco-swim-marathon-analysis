@@ -288,6 +288,11 @@ const buildRouteHash = (name, param = null) => `#/${name}${param ? `/${encodeURI
 const routeFromFile = (targetFile = '') => Object.keys(ROUTES).find(key => ROUTES[key] === targetFile) || DEFAULT_ROUTE;
 
 document.addEventListener('DOMContentLoaded', () => {
+    // Enlaces sin "#" (p. ej. al abrir el navegador desde Facebook): ?ruta=resultados/par-00001 → #/resultados/par-00001
+    const routeParam = new URLSearchParams(window.location.search).get('ruta');
+    if (routeParam && !window.location.hash) {
+        history.replaceState(null, '', `${window.location.pathname}#/${routeParam.replace(/^[#/]+/, '')}`);
+    }
     const links = document.querySelectorAll('[data-route]');
     const navContainer = document.getElementById('navbar-container');
     const mainNav = navContainer?.querySelector('.main-nav');
@@ -1110,6 +1115,12 @@ async function setupResultsPage() {
         const shareNativeButton = document.getElementById('shareNative');
         const shareDownloadButton = document.getElementById('shareDownload');
         const shareThemeHint = document.getElementById('shareThemeHint');
+        const shareImage = document.getElementById('shareImage');
+        // Los navegadores integrados de Facebook/Instagram (y otros WebView) ignoran descargas y el menú de compartir.
+        // Ahí se muestra la imagen como <img> (se guarda manteniéndola presionada) y un enlace para abrir el navegador.
+        const userAgent = navigator.userAgent || '';
+        const isInAppBrowser = /FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|; wv\)/i.test(userAgent);
+        const isAndroid = /Android/i.test(userAgent);
         const shareState = { content: 'career', format: 'story', theme: 'oceano' };
 
         const buildResultCardData = (entry, record) => {
@@ -1217,6 +1228,7 @@ async function setupResultsPage() {
             const record = getShareRecord();
             const data = record ? buildResultCardData(activeEntry, record) : buildCareerCardData(activeEntry);
             await ShareCard.render(shareCanvas, data, { format: shareState.format, theme: shareState.theme });
+            if (isInAppBrowser && shareImage) shareImage.src = shareCanvas.toDataURL('image/png');
             sharePreview?.classList.toggle('is-transparent', shareState.theme === 'transparente');
             shareThemeHint?.classList.toggle('hidden', shareState.theme !== 'transparente');
             document.querySelectorAll('[data-share-format]').forEach(button => {
@@ -1270,8 +1282,30 @@ async function setupResultsPage() {
                 return false;
             }
         })();
-        shareNativeButton?.classList.toggle('hidden', !canShareFiles);
-        if (!canShareFiles) shareDownloadButton?.classList.add('cta-button');
+        shareNativeButton?.classList.toggle('hidden', !canShareFiles || isInAppBrowser);
+        if (!canShareFiles || isInAppBrowser) shareDownloadButton?.classList.add('cta-button');
+        if (isInAppBrowser) {
+            shareCanvas?.classList.add('hidden');
+            shareImage?.classList.remove('hidden');
+            document.getElementById('shareInAppNotice')?.classList.remove('hidden');
+            const openBrowser = document.getElementById('shareOpenBrowser');
+            if (isAndroid && openBrowser) {
+                const route = window.location.hash.replace(/^#\/?/, '');
+                const target = `${window.location.host}${window.location.pathname}${route ? `?ruta=${encodeURIComponent(route)}` : ''}`;
+                openBrowser.href = `intent://${target}#Intent;scheme=https;package=com.android.chrome;end`;
+                openBrowser.classList.remove('hidden');
+                openBrowser.addEventListener('click', () => trackShare('abrir_navegador'));
+            } else {
+                document.getElementById('shareOpenBrowserIos')?.classList.remove('hidden');
+            }
+        }
+
+        const showSaveHint = () => {
+            const notice = document.getElementById('shareInAppNotice');
+            notice?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            notice?.classList.add('flash');
+            setTimeout(() => notice?.classList.remove('flash'), 1200);
+        };
 
         const openShareDialog = (content = 'career') => {
             if (!activeEntry || !shareDialog) return;
@@ -1309,6 +1343,11 @@ async function setupResultsPage() {
         });
 
         shareDownloadButton?.addEventListener('click', async () => {
+            if (isInAppBrowser) {
+                showSaveHint();
+                trackShare('descarga_app');
+                return;
+            }
             const blob = await ShareCard.toBlob(shareCanvas);
             downloadBlob(blob, getShareFileName());
             trackShare('descarga');
