@@ -3105,9 +3105,14 @@ function renderLiveEditionBanner(events = [], records = []) {
         ? `Próximamente: ${getOrdinalEdition(live.edition)} edición`
         : `Hoy se nada la ${getOrdinalEdition(live.edition)} edición`;
     const official = live.official_distances || [];
-    const resultsKind = liveDistances.every(distance => official.includes(distance)) ? 'oficiales' : 'preliminares';
+    const officialDistances = liveDistances.filter(distance => official.includes(distance));
+    const preliminaryDistances = liveDistances.filter(distance => !official.includes(distance));
+    const resultsParts = [
+        officialDistances.length ? `oficiales del ${officialDistances.join(' y ')}` : '',
+        preliminaryDistances.length ? `preliminares del ${preliminaryDistances.join(' y ')}` : ''
+    ].filter(Boolean).join(' y ');
     const detail = hasResults
-        ? `Ya están los resultados ${resultsKind} del ${liveDistances.join(' y ')}: ${formatNumber(participants.size)} nadadores. Busca tu tiempo y compáralo con tu historial.`
+        ? `Ya están los resultados ${resultsParts}: ${formatNumber(participants.size)} nadadores. Busca tu tiempo y compáralo con tu historial.${live.note && /incomplet/i.test(live.note) ? ` ${live.note}.` : ''}`
         : 'En cuanto se publiquen los resultados oficiales los agregaremos aquí junto con tu historial de ediciones anteriores.';
 
     banner.innerHTML = `

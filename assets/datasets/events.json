@@ -42,7 +42,9 @@
     "year": 2026,
     "dates": "Dic 5–6, 2026",
     "status": "en_curso",
-    "official_distances": ["1K"],
-    "note": "Resultados oficiales del 1K; falta el 5K"
+    "official_distances": [
+      "1K"
+    ],
+    "note": "El 5K aún está incompleto: faltan la mayoría de las categorías femeniles"
   }
 ]
