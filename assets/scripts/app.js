@@ -42,6 +42,12 @@ const ASSET_VERSION = (() => {
 })();
 const withVersion = (path) => (ASSET_VERSION ? `${path}${path.includes('?') ? '&' : '?'}v=${encodeURIComponent(ASSET_VERSION)}` : path);
 
+// Estadísticas de uso en Google Analytics. Solo se envían conteos: nunca nombres ni lo que la persona
+// escribe en el buscador (las políticas de Analytics prohíben datos personales).
+const trackEvent = (name, params = {}) => {
+    if (typeof window.gtag === 'function') window.gtag('event', name, params);
+};
+
 const jsonCache = new Map();
 const fetchJson = (path) => {
     if (!jsonCache.has(path)) {
@@ -65,7 +71,8 @@ const DATA_PATHS = {
     events: './assets/datasets/events.json',
     genders: './assets/datasets/genders.json',
     results: './assets/datasets/history_results.json',
-    participants: './assets/datasets/participants.json'
+    participants: './assets/datasets/participants.json',
+    redirects: './assets/datasets/redirects.json'
 };
 
 let editionCatalogPromise = null;
@@ -281,6 +288,11 @@ const buildRouteHash = (name, param = null) => `#/${name}${param ? `/${encodeURI
 const routeFromFile = (targetFile = '') => Object.keys(ROUTES).find(key => ROUTES[key] === targetFile) || DEFAULT_ROUTE;
 
 document.addEventListener('DOMContentLoaded', () => {
+    // Enlaces sin "#" (p. ej. al abrir el navegador desde Facebook): ?ruta=resultados/par-00001 → #/resultados/par-00001
+    const routeParam = new URLSearchParams(window.location.search).get('ruta');
+    if (routeParam && !window.location.hash) {
+        history.replaceState(null, '', `${window.location.pathname}#/${routeParam.replace(/^[#/]+/, '')}`);
+    }
     const links = document.querySelectorAll('[data-route]');
     const navContainer = document.getElementById('navbar-container');
     const mainNav = navContainer?.querySelector('.main-nav');
@@ -482,14 +494,15 @@ const getInitials = (name = '') => {
     return `${words[0][0]}${second ? second[0] : ''}`.toUpperCase();
 };
 
-const getEditionMeta = (edition, year) => {
+// Una edición en curso puede tener distancias ya oficiales (events.json: "official_distances").
+const getEditionMeta = (edition, year, distance = null) => {
     const meta = editionCatalog.find(event => event.edition === edition) || {};
     return {
         edition,
         label: edition ? `${getOrdinalEdition(edition)} edición` : `Edición ${year || ''}`.trim(),
         dates: meta.dates || (year ? String(year) : ''),
         year: meta.year || year || null,
-        preliminary: meta.status === 'en_curso'
+        preliminary: meta.status === 'en_curso' && !(distance && (meta.official_distances || []).includes(distance))
     };
 };
 
@@ -657,14 +670,18 @@ async function setupResultsPage() {
     renderLoading();
 
     try {
-        const [rawResults, participantsCatalog, statsRecords] = await Promise.all([
+        const [rawResults, participantsCatalog, statsRecords, redirects] = await Promise.all([
             loadEditionCatalog().then(() => fetchJson(DATA_PATHS.results)),
             fetchJson(DATA_PATHS.participants).catch(error => {
                 console.warn('No se pudo cargar participants.json:', error);
                 return [];
             }),
-            loadStatsRecords()
+            loadStatsRecords(),
+            // Perfiles que se unieron a otro al reimportar: sus enlaces llevan al perfil actual
+            fetchJson(DATA_PATHS.redirects).catch(() => ({}))
         ]);
+        const redirectMap = new Map(Object.entries(redirects || {})
+            .map(([from, to]) => [normalizeText(from), normalizeText(to)]));
 
         // Si la persona cambió de sección mientras se cargaban los datos, no hacemos nada.
         if (!document.body.contains(resultsContainer)) return;
@@ -749,6 +766,19 @@ async function setupResultsPage() {
             updateNavigation(totalItems);
         };
 
+        // Cuenta una búsqueda cuando la persona deja de escribir 1.5 s (no cada letra); solo el número
+        // de coincidencias, nunca el texto buscado.
+        let searchTrackTimer = null;
+        let lastTrackedTerm = '';
+        const trackSearch = (term, count) => {
+            clearTimeout(searchTrackTimer);
+            searchTrackTimer = setTimeout(() => {
+                if (term === lastTrackedTerm) return;
+                lastTrackedTerm = term;
+                trackEvent('search', { results_count: count, encontrado: count > 0 ? 'si' : 'no' });
+            }, 1500);
+        };
+
         const runSearch = () => {
             const term = normalizeText(searchInput.value).replace(/\s+/g, ' ');
 
@@ -789,11 +819,13 @@ async function setupResultsPage() {
                 resultsContainer.innerHTML = '<p class="col-span-full text-gray-400 py-6">No encontramos coincidencias. Prueba solo con un apellido o revisa la ortografía.</p>';
                 hideResultsNavigation();
                 setStatus('0 coincidencias');
+                trackSearch(term, 0);
                 return;
             }
 
             setStatus(`${formatNumber(currentResults.length)} ${currentResults.length === 1 ? 'coincidencia' : 'coincidencias'}`);
             renderResultsPage();
+            trackSearch(term, currentResults.length);
         };
 
         let searchTimer = null;
@@ -950,7 +982,7 @@ async function setupResultsPage() {
 
         const renderActivity = (record, index) => {
             const places = getRecordPlaces(record);
-            const meta = getEditionMeta(record.eventEdition, record.year);
+            const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
             const time = splitTime(record.timeMinutes);
             const medal = places.category && places.category.place <= 3 ? places.category.place : null;
 
@@ -1003,6 +1035,7 @@ async function setupResultsPage() {
         const renderParticipantDetail = (entry) => {
             if (!participantDetail || !detailContent) return;
             enrichEntry(entry);
+            if (activeEntry !== entry) trackEvent('ver_perfil', { ediciones: entry.editionCount });
             activeEntry = entry;
 
             resultsContainer.classList.add('hidden');
@@ -1082,11 +1115,17 @@ async function setupResultsPage() {
         const shareNativeButton = document.getElementById('shareNative');
         const shareDownloadButton = document.getElementById('shareDownload');
         const shareThemeHint = document.getElementById('shareThemeHint');
+        const shareImage = document.getElementById('shareImage');
+        // Los navegadores integrados de Facebook/Instagram (y otros WebView) ignoran descargas y el menú de compartir.
+        // Ahí se muestra la imagen como <img> (se guarda manteniéndola presionada) y un enlace para abrir el navegador.
+        const userAgent = navigator.userAgent || '';
+        const isInAppBrowser = /FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|; wv\)/i.test(userAgent);
+        const isAndroid = /Android/i.test(userAgent);
         const shareState = { content: 'career', format: 'story', theme: 'oceano' };
 
         const buildResultCardData = (entry, record) => {
             const places = getRecordPlaces(record);
-            const meta = getEditionMeta(record.eventEdition, record.year);
+            const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
             const medal = places.category && places.category.place <= 3 ? places.category.place : null;
             let badge = null;
             if (record.isPR) badge = 'MEJOR MARCA PERSONAL';
@@ -1150,7 +1189,7 @@ async function setupResultsPage() {
                 return {
                     distance,
                     items: valid.map(record => {
-                        const meta = getEditionMeta(record.eventEdition, record.year);
+                        const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
                         return {
                             label: getOrdinalEdition(record.eventEdition) || String(record.year || ''),
                             sublabel: String(meta.year || record.year || ''),
@@ -1189,6 +1228,7 @@ async function setupResultsPage() {
             const record = getShareRecord();
             const data = record ? buildResultCardData(activeEntry, record) : buildCareerCardData(activeEntry);
             await ShareCard.render(shareCanvas, data, { format: shareState.format, theme: shareState.theme });
+            if (isInAppBrowser && shareImage) shareImage.src = shareCanvas.toDataURL('image/png');
             sharePreview?.classList.toggle('is-transparent', shareState.theme === 'transparente');
             shareThemeHint?.classList.toggle('hidden', shareState.theme !== 'transparente');
             document.querySelectorAll('[data-share-format]').forEach(button => {
@@ -1209,20 +1249,18 @@ async function setupResultsPage() {
             const record = getShareRecord();
             const url = window.location.href;
             if (record) {
-                const meta = getEditionMeta(record.eventEdition, record.year);
+                const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
                 return `Nadé ${record.distance} en ${formatDuration(record.timeMinutes) || '—'} en la ${meta.label} del Maratón Internacional Acapulco 🌊 #MaratónAcapulco ${url}`;
             }
             return `Mi historia en el Maratón Internacional Acapulco: ${activeEntry.editionCount} ediciones y ${activeEntry.totalKm} km nadados 🌊 #MaratónAcapulco ${url}`;
         };
 
         const trackShare = (method) => {
-            if (typeof window.gtag === 'function') {
-                window.gtag('event', 'share', {
-                    method,
-                    content_type: shareState.content === 'career' ? 'historial' : 'resultado',
-                    item_id: `${shareState.format}-${shareState.theme}`
-                });
-            }
+            trackEvent('share', {
+                method,
+                content_type: shareState.content === 'career' ? 'historial' : 'resultado',
+                item_id: `${shareState.format}-${shareState.theme}`
+            });
         };
 
         const downloadBlob = (blob, fileName) => {
@@ -1244,8 +1282,30 @@ async function setupResultsPage() {
                 return false;
             }
         })();
-        shareNativeButton?.classList.toggle('hidden', !canShareFiles);
-        if (!canShareFiles) shareDownloadButton?.classList.add('cta-button');
+        shareNativeButton?.classList.toggle('hidden', !canShareFiles || isInAppBrowser);
+        if (!canShareFiles || isInAppBrowser) shareDownloadButton?.classList.add('cta-button');
+        if (isInAppBrowser) {
+            shareCanvas?.classList.add('hidden');
+            shareImage?.classList.remove('hidden');
+            document.getElementById('shareInAppNotice')?.classList.remove('hidden');
+            const openBrowser = document.getElementById('shareOpenBrowser');
+            if (isAndroid && openBrowser) {
+                const route = window.location.hash.replace(/^#\/?/, '');
+                const target = `${window.location.host}${window.location.pathname}${route ? `?ruta=${encodeURIComponent(route)}` : ''}`;
+                openBrowser.href = `intent://${target}#Intent;scheme=https;package=com.android.chrome;end`;
+                openBrowser.classList.remove('hidden');
+                openBrowser.addEventListener('click', () => trackShare('abrir_navegador'));
+            } else {
+                document.getElementById('shareOpenBrowserIos')?.classList.remove('hidden');
+            }
+        }
+
+        const showSaveHint = () => {
+            const notice = document.getElementById('shareInAppNotice');
+            notice?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            notice?.classList.add('flash');
+            setTimeout(() => notice?.classList.remove('flash'), 1200);
+        };
 
         const openShareDialog = (content = 'career') => {
             if (!activeEntry || !shareDialog) return;
@@ -1254,7 +1314,7 @@ async function setupResultsPage() {
                 shareContentSelect.innerHTML = [
                     '<option value="career">Mi historial completo</option>',
                     ...activeEntry.records.map((record, index) => {
-                        const meta = getEditionMeta(record.eventEdition, record.year);
+                        const meta = getEditionMeta(record.eventEdition, record.year, record.distance);
                         return `<option value="${index}">${escapeHtml(`${meta.label} · ${record.distance} · ${formatDuration(record.timeMinutes) || '—'}`)}</option>`;
                     })
                 ].join('');
@@ -1283,6 +1343,11 @@ async function setupResultsPage() {
         });
 
         shareDownloadButton?.addEventListener('click', async () => {
+            if (isInAppBrowser) {
+                showSaveHint();
+                trackShare('descarga_app');
+                return;
+            }
             const blob = await ShareCard.toBlob(shareCanvas);
             downloadBlob(blob, getShareFileName());
             trackShare('descarga');
@@ -1295,7 +1360,10 @@ async function setupResultsPage() {
                 await navigator.share({ files: [file], title: 'Maratón Internacional Acapulco', text: getShareText() });
                 trackShare('compartir');
             } catch (error) {
-                if (error?.name !== 'AbortError') downloadBlob(blob, getShareFileName());
+                if (error?.name !== 'AbortError') {
+                    downloadBlob(blob, getShareFileName());
+                    trackShare('descarga');
+                }
             }
         });
 
@@ -1308,6 +1376,7 @@ async function setupResultsPage() {
             } catch (error) {
                 window.prompt('Copia este texto:', getShareText());
             }
+            trackShare('copiar_texto');
             setTimeout(() => { button.textContent = original; }, 2000);
         });
 
@@ -1338,6 +1407,7 @@ async function setupResultsPage() {
         const findCompetitor = (param) => {
             const key = normalizeText(param);
             return competitorByKey.get(key)
+                || (redirectMap.has(key) ? competitorByKey.get(redirectMap.get(key)) : null)
                 || competitors.find(entry => entry.normalizedName === key)
                 || null;
         };
@@ -1350,6 +1420,10 @@ async function setupResultsPage() {
             const entry = findCompetitor(param);
             if (entry) {
                 if (!searchInput.value) searchInput.value = entry.name;
+                // Enlace viejo (perfil unido a otro): se cambia la dirección por la actual sin recargar
+                if (redirectMap.has(normalizeText(param)) && parseRoute().param) {
+                    history.replaceState(null, '', buildRouteHash('resultados', entry.key));
+                }
                 renderParticipantDetail(entry);
             } else {
                 closeParticipantDetail();
@@ -3004,7 +3078,10 @@ async function initializeHonorBoard() {
 }
 
 const describeEditionStatus = (event, hasResults) => {
-    if (event.status === 'en_curso') return hasResults ? 'Resultados preliminares' : 'En curso';
+    if (event.status === 'en_curso') {
+        if (!hasResults) return 'En curso';
+        return (event.official_distances || []).length ? `${event.official_distances.join(' y ')} oficial · faltan distancias` : 'Resultados preliminares';
+    }
     if (event.status === 'proxima') return 'Próxima';
     if (event.status === 'cancelada') return 'Cancelada';
     return hasResults ? 'Con resultados' : 'Sin datos';
@@ -3027,8 +3104,10 @@ function renderLiveEditionBanner(events = [], records = []) {
     const title = live.status === 'proxima'
         ? `Próximamente: ${getOrdinalEdition(live.edition)} edición`
         : `Hoy se nada la ${getOrdinalEdition(live.edition)} edición`;
+    const official = live.official_distances || [];
+    const resultsKind = liveDistances.every(distance => official.includes(distance)) ? 'oficiales' : 'preliminares';
     const detail = hasResults
-        ? `Ya están los resultados preliminares del ${liveDistances.join(' y ')}: ${formatNumber(participants.size)} nadadores. Busca tu tiempo y compáralo con tu historial.`
+        ? `Ya están los resultados ${resultsKind} del ${liveDistances.join(' y ')}: ${formatNumber(participants.size)} nadadores. Busca tu tiempo y compáralo con tu historial.`
         : 'En cuanto se publiquen los resultados oficiales los agregaremos aquí junto con tu historial de ediciones anteriores.';
 
     banner.innerHTML = `

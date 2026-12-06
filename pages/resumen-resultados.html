@@ -58,6 +58,7 @@
         <div class="share-layout">
             <div id="sharePreview" class="share-preview">
                 <canvas id="shareCanvas" width="1080" height="1920" aria-label="Vista previa de la imagen para compartir"></canvas>
+                <img id="shareImage" class="hidden" alt="Imagen para compartir: mantén presionada para guardarla">
             </div>
             <div class="share-controls">
                 <div class="flex items-center justify-between gap-3">
@@ -86,6 +87,13 @@
                         <button type="button" data-share-theme="transparente" class="filter-toggle">Transparente</button>
                     </div>
                     <p id="shareThemeHint" class="text-xs text-gray-400 hidden">Fondo transparente: descárgala y colócala encima de una foto tuya en tu historia de Instagram, como un sticker.</p>
+                </div>
+
+                <div id="shareInAppNotice" class="share-inapp hidden">
+                    <p class="font-semibold text-white">Estás en el navegador de Facebook o Instagram, que no deja descargar imágenes.</p>
+                    <p>Mantén presionada la imagen y elige «Descargar imagen», o abre esta página en tu navegador para usar los botones.</p>
+                    <a id="shareOpenBrowser" href="#" class="pill-button hidden">Abrir en Chrome</a>
+                    <p id="shareOpenBrowserIos" class="hidden">En iPhone: toca ••• arriba y elige «Abrir en navegador externo».</p>
                 </div>
 
                 <div class="share-actions">
