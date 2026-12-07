@@ -39,6 +39,12 @@ npm run build:css
    Si el `name` de la edición está vacío lo llena (`--evento-id` permite poner el id de GranRetto).
 3. Cuando la edición termine, quita `status` (o usa `"finalizado"`) y la nota de resultados preliminares.
 
+## Corregir el nombre de un nadador
+
+Agrega su número de participante en `assets/datasets/name_corrections.json` con el nombre correcto y la
+forma en que aparece en el PDF (`variantes`), y corre `python3 tools/corregir_nombres.py`. El importador
+respeta estas correcciones al volver a cargar resultados.
+
 ## Publicar cambios sin que se queden en caché
 
 `index.html` carga estilos y scripts con `?v=<versión>`, y `app.js` usa esa misma versión para pedir

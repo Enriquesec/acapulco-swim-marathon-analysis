@@ -28,6 +28,9 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from corregir_nombres import apply_corrections, load_corrections  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DATASETS = ROOT / 'assets' / 'datasets'
 
@@ -192,6 +195,14 @@ def main():
     variant_index = defaultdict(list)
     for p in participants:
         index[(normalize(p.get('nombre_completo')), p.get('sexo'))].append(p)
+    # Nombres corregidos a petición del nadador: su forma en el PDF sigue apuntando al mismo perfil.
+    corrections = load_corrections()
+    for participant_id, fix in corrections.items():
+        p = by_id.get(participant_id)
+        for variant in (fix.get('variantes') or []) if p else []:
+            key = (normalize(variant), p.get('sexo'))
+            if p not in index[key]:
+                index[key].append(p)
     for r in results:
         participant = by_id.get(r.get('participant_id'))
         if not participant:
@@ -307,6 +318,7 @@ def main():
         if top != participant['nombre_completo'] and top_count > counts.get(participant['nombre_completo'], 0):
             participant['nombre_completo'] = top
             renamed += 1
+    apply_corrections(participants, results, corrections)
     for record in new_records:
         record['nombre_completo'] = by_id[record['participant_id']]['nombre_completo']
     if renamed:
