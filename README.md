@@ -45,6 +45,12 @@ Agrega su número de participante en `assets/datasets/name_corrections.json` con
 forma en que aparece en el PDF (`variantes`), y corre `python3 tools/corregir_nombres.py`. El importador
 respeta estas correcciones al volver a cargar resultados.
 
+## Unir dos perfiles de la misma persona
+
+Si alguien aparece en dos perfiles (un año su nombre vino distinto), corre
+`python3 tools/unir_perfiles.py PAR-DESTINO PAR-ORIGEN --simular` y luego sin `--simular`. Sus resultados
+pasan al primer perfil y el enlace del segundo redirige a él.
+
 ## Publicar cambios sin que se queden en caché
 
 `index.html` carga estilos y scripts con `?v=<versión>`, y `app.js` usa esa misma versión para pedir
