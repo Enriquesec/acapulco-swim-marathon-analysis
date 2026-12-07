@@ -1562,11 +1562,11 @@ const buildParticipantKey = (recordOrId, fallbackName = '') => {
 };
 
 // Las ediciones 2021–2025 solo tienen el tiempo en minutos. Para que todas se vean y comparen igual,
-// los tiempos con segundos (2026 en adelante) se muestran redondeados al minuto (22:43 → 23 min).
-// Los datos conservan los segundos: cambia esto a false para volver a mostrarlos.
+// los tiempos con segundos (2026 en adelante) se muestran sin los segundos, como se lee un tiempo
+// oficial (26:43 → 26 min). Los datos conservan los segundos: cambia esto a false para volver a mostrarlos.
 const ROUND_TIMES_TO_MINUTES = true;
 const toDisplayMinutes = (minutes) => (
-    ROUND_TIMES_TO_MINUTES && typeof minutes === 'number' && Number.isFinite(minutes) ? Math.round(minutes) : minutes
+    ROUND_TIMES_TO_MINUTES && typeof minutes === 'number' && Number.isFinite(minutes) ? Math.floor(minutes + 1e-9) : minutes
 );
 
 const parseResultTimeInMinutes = (record) => {
