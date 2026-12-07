@@ -28431,9 +28431,12 @@
     "nombre_completo": "Carlos Alberto Guevara Gutierrez",
     "sexo": "VARONIL",
     "edad_categorias": [
-      "LIBRE"
+      "LIBRE",
+      "30 - 34"
     ],
-    "procedencias": []
+    "procedencias": [
+      "coacalco"
+    ]
   },
   {
     "participant_id": "PAR-02602",
@@ -29266,17 +29269,6 @@
     ],
     "procedencias": [
       "Ciudad de México"
-    ]
-  },
-  {
-    "participant_id": "PAR-02678",
-    "nombre_completo": "Carlos Guevara Gutierrez",
-    "sexo": "VARONIL",
-    "edad_categorias": [
-      "30 - 34"
-    ],
-    "procedencias": [
-      "coacalco"
     ]
   },
   {
