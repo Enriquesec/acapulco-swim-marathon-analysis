@@ -42,6 +42,30 @@ const ASSET_VERSION = (() => {
 })();
 const withVersion = (path) => (ASSET_VERSION ? `${path}${path.includes('?') ? '&' : '?'}v=${encodeURIComponent(ASSET_VERSION)}` : path);
 
+// Una pestaña que quedó abierta (p. ej. desde el día de la carrera) sigue mostrando los datos de entonces
+// aunque el sitio ya se haya actualizado. Al volver a la pestaña se revisa si index.html trae otra versión
+// y, si es así, se recarga (el # conserva la sección o el perfil que se estaba viendo).
+const checkForNewVersion = async () => {
+    if (!ASSET_VERSION || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
+    try {
+        const response = await fetch(`./index.html?_=${Date.now()}`, { cache: 'no-store' });
+        if (!response.ok) return;
+        const latest = (await response.text()).match(/app\.js\?v=([\w.-]+)/)?.[1];
+        if (!latest || latest === ASSET_VERSION) return;
+        if (sessionStorage.getItem('reloadedForVersion') === latest) return;   // evita recargar en bucle
+        sessionStorage.setItem('reloadedForVersion', latest);
+        window.location.reload();
+    } catch (error) {
+        // Sin conexión: se vuelve a intentar la próxima vez que se regrese a la pestaña.
+    }
+};
+let lastVersionCheck = 0;
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || Date.now() - lastVersionCheck < 60 * 1000) return;
+    lastVersionCheck = Date.now();
+    checkForNewVersion();
+});
+
 // Estadísticas de uso en Google Analytics. Solo se envían conteos: nunca nombres ni lo que la persona
 // escribe en el buscador (las políticas de Analytics prohíben datos personales).
 const trackEvent = (name, params = {}) => {
