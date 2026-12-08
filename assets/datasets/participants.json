@@ -75162,15 +75162,6 @@
     ]
   },
   {
-    "participant_id": "PAR-06875",
-    "nombre_completo": "Ivan Alejendro Zamora Vargas",
-    "sexo": "VARONIL",
-    "edad_categorias": [
-      "LIBRE"
-    ],
-    "procedencias": []
-  },
-  {
     "participant_id": "PAR-06876",
     "nombre_completo": "Ivan Alonso Jimenez Rios",
     "sexo": "VARONIL",
@@ -169384,7 +169375,8 @@
     "nombre_completo": "Iván Alejandro Zamora Vargas",
     "sexo": "VARONIL",
     "edad_categorias": [
-      "11 - 12"
+      "11 - 12",
+      "LIBRE"
     ],
     "procedencias": []
   },
