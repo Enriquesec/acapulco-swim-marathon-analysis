@@ -968,8 +968,11 @@ async function setupResultsPage() {
                 record.km = km;
                 record.pace = formatPace(record.timeMinutes, km);
                 record.speed = record.pace ? km / record.timeMinutes : null;
+                // En 2022 (63ª) los datos solo guardan la rama ("1 KM VAR"), pero el lugar en categoría es el de
+                // su grupo de edad: el total de esa "categoría" (toda la rama) no aplica y no se muestra.
+                const genericCategory = describeCategory(record.category) === 'Categoría única';
                 record.totals = {
-                    category: getFieldTotal(`c|${record.eventRaw}|${normalizeText(record.categoria || record.category)}`),
+                    category: genericCategory ? null : getFieldTotal(`c|${record.eventRaw}|${normalizeText(record.categoria || record.category)}`),
                     gender: getFieldTotal(`r|${record.eventRaw}|${record.distance}|${normalizeText(record.gender)}`),
                     general: getFieldTotal(`g|${record.eventRaw}|${record.distance}`)
                 };
