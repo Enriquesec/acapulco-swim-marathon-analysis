@@ -108768,17 +108768,6 @@
     ]
   },
   {
-    "participant_id": "PAR-09947",
-    "nombre_completo": "Ma Teresa Fernandez Alvarado",
-    "sexo": "FEMENIL",
-    "edad_categorias": [
-      "55 - 59"
-    ],
-    "procedencias": [
-      "Ciudad de México"
-    ]
-  },
-  {
     "participant_id": "PAR-09948",
     "nombre_completo": "Ma Teresa Gomez Reyes",
     "sexo": "FEMENIL",
@@ -119400,9 +119389,12 @@
     "sexo": "FEMENIL",
     "edad_categorias": [
       "LIBRE",
-      "60 - 64"
+      "60 - 64",
+      "55 - 59"
     ],
-    "procedencias": []
+    "procedencias": [
+      "Ciudad de México"
+    ]
   },
   {
     "participant_id": "PAR-10913",
