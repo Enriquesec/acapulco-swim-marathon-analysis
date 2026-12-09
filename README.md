@@ -37,6 +37,17 @@ npm run build:css
    nuevos cuando no existen y reemplaza los registros previos de esa edición y distancia: puedes
    volver a correrlo con los resultados oficiales y sustituye a los preliminares sin duplicar.
    Si el `name` de la edición está vacío lo llena (`--evento-id` permite poner el id de GranRetto).
+
+   También acepta la página de resultados de GranRetto (`https://www.granretto.com/resultados/detalle?id=NNN`)
+   guardada como `.html`: trae la tabla completa de todas las distancias (con apellidos completos, que el
+   PDF a veces corta) e importa cada distancia; `--distancia 5K` importa solo una. Omite a las personas
+   que la página repite con el mismo tiempo, y si un nombre cambió (p. ej. venía cortado) el perfil anterior
+   redirige al nuevo.
+
+   ```bash
+   curl -sS -o detalle.html "https://www.granretto.com/resultados/detalle?id=297"
+   python3 tools/importar_resultados.py detalle.html --edicion 67 --anio 2026 --simular
+   ```
 3. Cuando la edición termine, quita `status` (o usa `"finalizado"`) y la nota de resultados preliminares.
 
 ## Corregir el nombre de un nadador

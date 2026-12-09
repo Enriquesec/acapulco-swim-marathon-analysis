@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """
-Importa un PDF de resultados de GranRetto (1K o 5K) al dataset del sitio.
+Importa resultados de GranRetto (1K o 5K) al dataset del sitio, desde un PDF o desde la página web.
 
 Uso:
     python3 tools/importar_resultados.py RESULTADOS_1K.pdf --edicion 67 --anio 2026
     python3 tools/importar_resultados.py RESULTADOS_1K.pdf --edicion 67 --anio 2026 --simular
+    # Página de resultados (https://www.granretto.com/resultados/detalle?id=NNN) guardada como .html:
+    # importa todas las distancias que traiga, o solo una con --distancia 5K
+    python3 tools/importar_resultados.py detalle.html --edicion 67 --anio 2026 --evento-id 297
 
 Qué hace:
-  1. Extrae el texto del PDF con `pdftotext -layout` (paquete poppler-utils).
+  1. Del PDF extrae el texto con `pdftotext -layout` (paquete poppler-utils); de la página web lee la
+     tabla completa que viene incluida en el HTML (no hace falta navegar sus filtros).
   2. Lee cada fila: número, lugar general, lugar en rama, lugar en categoría, tiempo, nombre y equipo.
   3. Completa los nombres de categoría que el PDF corta (p. ej. "9 - 10 AÑOS FE" -> "... FEMENIL").
   4. Empata a cada persona con el catálogo existente por nombre normalizado (sin acentos ni
@@ -19,6 +23,7 @@ No toca la procedencia (estado): el PDF solo trae el equipo/club.
 """
 
 import argparse
+import html
 import json
 import re
 import subprocess
@@ -148,23 +153,86 @@ def parse_pdf(pdf_path):
     return rows, unparsed
 
 
+def parse_web(path):
+    """Lee la tabla de resultados que la página de GranRetto trae incluida como JSON («resultados»)."""
+    source = Path(path).read_text(encoding='utf-8', errors='replace')
+    start = source.find('"resultados":[')
+    if start < 0:
+        sys.exit('No se encontró la tabla de resultados en la página.')
+    depth, begin = 0, start          # retroceder hasta la llave que abre el objeto que la contiene
+    while begin > 0:
+        begin -= 1
+        if source[begin] == '}':
+            depth += 1
+        elif source[begin] == '{':
+            if depth == 0:
+                break
+            depth -= 1
+    data, _ = json.JSONDecoder().raw_decode(source[begin:])
+    columns = data['_encabezado']
+    rows, unparsed, seen = [], [], {}
+    for raw in data['resultados']:
+        item = {columns[int(k)]: html.unescape(v) if isinstance(v, str) else v for k, v in raw.items() if k.isdigit()}
+        category = re.sub(r'\s+', ' ', item.get('_categoria') or '').strip()
+        name = re.sub(r'\s+', ' ', f"{item.get('_nombre') or ''} {item.get('_apellidos') or ''}").strip()
+        gender = EXPLICIT_GENDER.search(category)
+        time_value = (item.get('_tiempo_oficial') or item.get('_tiempo_chip') or '').strip()
+        if not (gender and CATEGORY.match(category) and name and re.match(r'^\d{1,2}:\d{2}', time_value)):
+            unparsed.append(f"{item.get('_num_competidor')} {name} | {category} | {time_value}")
+            continue
+        row = {
+            'lugar_general': int(item['_lugar_general']),
+            'lugar_rama': int(item['_lugar_rama']),
+            'lugar_categoria': int(item['_lugar_categoria']),
+            'tiempo': time_value,
+            'nombre': name,
+            'equipo': (item.get('Equipo') or '').strip(),
+            'distancia': category.split(' ')[0],
+            'sexo': gender.group(1),
+            'categoria': category,
+        }
+        # La página a veces repite a una persona (una vez en MAYÚSCULAS, con otro número) con el mismo tiempo.
+        key = (row['distancia'], normalize(name), time_value)
+        if key in seen:
+            skipped = name
+            if seen[key]['nombre'].isupper() and not name.isupper():
+                skipped = seen[key]['nombre']
+                seen[key].update(row)
+            unparsed.append(f"(repetido, se omite) {skipped} | {category} | {time_value}")
+            continue
+        seen[key] = row
+        rows.append(row)
+    return rows, unparsed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('pdf')
+    parser.add_argument('archivo', help='PDF de resultados, o la página de resultados de GranRetto guardada (.html).')
     parser.add_argument('--edicion', type=int, required=True)
     parser.add_argument('--anio', type=int, required=True)
     parser.add_argument('--evento-id', default='0', help='Id del evento en GranRetto, si se conoce (por defecto 0).')
+    parser.add_argument('--distancia', help='Con la página web: importar solo esta distancia (p. ej. 5K).')
     parser.add_argument('--simular', action='store_true', help='Solo muestra el resumen; no escribe archivos.')
     args = parser.parse_args()
 
-    rows, unparsed = parse_pdf(args.pdf)
+    is_pdf = Path(args.archivo).suffix.lower() == '.pdf'
+    rows, unparsed = parse_pdf(args.archivo) if is_pdf else parse_web(args.archivo)
     if not rows:
-        sys.exit('No se encontraron resultados en el PDF.')
-    distances = {r['distancia'] for r in rows}
-    if len(distances) != 1:
-        sys.exit(f'Se esperaba una sola distancia por PDF y se encontraron: {sorted(distances)}')
-    distance = distances.pop()
+        sys.exit('No se encontraron resultados en el archivo.')
+    distances = sorted({r['distancia'] for r in rows})
+    if is_pdf and len(distances) != 1:
+        sys.exit(f'Se esperaba una sola distancia por PDF y se encontraron: {distances}')
+    if args.distancia:
+        if args.distancia.upper() not in distances:
+            sys.exit(f'El archivo no trae la distancia {args.distancia}; trae: {distances}')
+        distances = [args.distancia.upper()]
+    for distance in distances:
+        importar(args, distance, [r for r in rows if r['distancia'] == distance],
+                 [line for line in unparsed if f'| {distance} ' in line] if not is_pdf else unparsed)
+        print()
 
+
+def importar(args, distance, rows, unparsed):
     events_path = DATASETS / 'events.json'
     results_path = DATASETS / 'history_results.json'
     participants_path = DATASETS / 'participants.json'
@@ -176,9 +244,9 @@ def main():
     event_name = (event or {}).get('name') or f'id={args.evento_id}_{args.edicion}_maratón_internacional_acapulco_{args.anio}'
 
     # Quitar registros previos de esta edición y distancia (reimportación idempotente)
-    before = len(results)
+    previous = {r['participant_id']: r for r in results if r.get('evento') == event_name and r.get('distancia') == distance}
     results = [r for r in results if not (r.get('evento') == event_name and r.get('distancia') == distance)]
-    replaced = before - len(results)
+    replaced = len(previous)
 
     # Índice de participantes por nombre normalizado + rama; con su última edición para desempatar
     last_edition = defaultdict(int)
@@ -215,6 +283,7 @@ def main():
     used_ids = set()
     stats = Counter()
     new_records = []
+    row_names = []
     assigned = {}
     assigned_by_name = {}
     # Orden de empate: 1) nombre principal con historial, 2) variante con historial, 3) perfiles sin otras
@@ -287,8 +356,9 @@ def main():
             'lugar_categoria': row['lugar_categoria'],
             'equipo': clean_team(row['equipo']),
         })
+        row_names.append(normalize(row['nombre']))
 
-    print(f'PDF: {args.pdf}')
+    print(f'Archivo: {args.archivo}')
     print(f'Distancia {distance} · edición {args.edicion} ({args.anio}) · evento "{event_name}"')
     print(f'Filas leídas: {len(rows)} · líneas sin interpretar: {len(unparsed)}')
     for line in unparsed[:10]:
@@ -336,6 +406,16 @@ def main():
         # Los enlaces ya compartidos a esos perfiles llevan al perfil que ahora tiene su resultado.
         for orphan in orphans:
             target = assigned_by_name.get((normalize(orphan.get('nombre_completo')), orphan.get('sexo')))
+            old = previous.get(orphan['participant_id'])
+            if not target and old:
+                # Nombre que la versión anterior traía cortado («Elisa» → «Elisa Contreras Urban»):
+                # mismo resultado (categoría y tiempo) y un nombre empieza con el otro.
+                old_name = normalize(old.get('nombre_completo'))
+                matches = [record['participant_id'] for record, name in zip(new_records, row_names)
+                           if record['categoria'] == old['categoria']
+                           and abs(record['tiempo_minutos'] - old['tiempo_minutos']) <= 2 / 60 + 1e-6
+                           and (name.startswith(old_name) or old_name.startswith(name))]
+                target = matches[0] if len(matches) == 1 else None
             if target and target != orphan['participant_id']:
                 redirects[orphan['participant_id']] = target
     # Resolver cadenas (A→B→C) y quitar redirecciones hacia perfiles que ya no existen
