@@ -35,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from corregir_nombres import apply_corrections, load_corrections  # noqa: E402
+from quitar_contacto import tiene_contacto  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DATASETS = ROOT / 'assets' / 'datasets'
@@ -81,9 +82,9 @@ NO_TEAM = {'', '.', '-', ':)', 'na', 'n/a', 'n.a.', 'no', 'ninguno', 'ninguna', 
 
 
 def clean_team(raw):
-    """El PDF trae lo que cada persona escribió como club; quita vacíos y teléfonos."""
+    """El PDF trae lo que cada persona escribió como club; quita vacíos, teléfonos y correos."""
     team = re.sub(r'\s+', ' ', raw or '').strip()
-    if normalize(team) in NO_TEAM or re.search(r'\d{7,}', team.replace(' ', '')):
+    if normalize(team) in NO_TEAM or tiene_contacto(team):
         return ''
     return title_case(team)
 

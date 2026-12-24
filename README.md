@@ -48,7 +48,8 @@ npm run build:css
    curl -sS -o detalle.html "https://www.granretto.com/resultados/detalle?id=297"
    python3 tools/importar_resultados.py detalle.html --edicion 67 --anio 2026 --simular
    ```
-3. Cuando la edición termine, quita `status` (o usa `"finalizado"`) y la nota de resultados preliminares.
+3. Revisa que no se publiquen teléfonos ni correos: `python3 tools/quitar_contacto.py --revisar`.
+4. Cuando la edición termine, quita `status` (o usa `"finalizado"`) y la nota de resultados preliminares.
 
 ## Corregir el nombre de un nadador
 
